@@ -291,10 +291,14 @@ function reply_to_comment(int $commentId, string $replyBody): void {
     $pdo->prepare('UPDATE questions SET comment_count = comment_count + 1 WHERE id = ?')->execute([$comment['question_id']]);
 }
 
-/** Mark a reader-submitted question as handled so it drops out of the "new" inbox. */
-function dismiss_reader_question(int $id): void {
+/** Mark an Ask Bob topic new, done or rejected (anything else is ignored). */
+function askbob_set_status(int $id, string $status): void {
     global $pdo;
-    $pdo->prepare("UPDATE reader_questions SET status = 'dismissed' WHERE id = ?")->execute([$id]);
+    if (!in_array($status, ['new', 'done', 'rejected'], true)) {
+        return;
+    }
+    $pdo->prepare("UPDATE ask_bob SET status = ?, status_at = CASE WHEN ? = 'new' THEN NULL ELSE datetime('now') END WHERE id = ?")
+        ->execute([$status, $status, $id]);
 }
 
 /** Mark a feedback item as done. */

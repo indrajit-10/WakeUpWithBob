@@ -259,8 +259,15 @@ above) until you publish real questions.
 - **FAQ / Contact / Privacy / Terms.** The Contact form drops into the admin
   **Feedback** inbox tagged `[Contact]`.
 - **Light / dark toggle** in the top bar (remembers your choice; otherwise
-  follows the OS), and a **hamburger menu** on mobile that holds the nav plus
-  the *Ask Bob* / *Feedback* boxes.
+  follows the OS), and a **hamburger menu** on mobile that holds the nav (with
+  the Events buttons) plus the right-rail widgets (the *Ask Bob* button, Bob's card,
+  the subscribe box).
+- **Ask Bob** (`/ask-bob.php`) — from the *Ask Bob* button at the top of the right
+  sidebar, a reader suggests a topic for Bob to write about (name and email
+  optional). Bob reads them in Admin → Ask Bob and marks each **Done** or **Rejected**.
+- **Events buttons** — the maroon eCard buttons in the left sidebar, managed in
+  Admin → Settings (as many as wanted, in any order, each with text, link, icon
+  and show/hide).
 - A site-wide **footer** — Explore (Archive), Help (FAQ, Contact), and the
   123 Greetings links (eCards, Message Board).
 
@@ -281,7 +288,11 @@ above) until you publish real questions.
   - **Incoming** — approve / reject / "Approve all on this post".
   - **All comments** — every published comment badged **Replied** (reply thread
     shown inline) or **Needs reply**, filterable.
-- **Reader questions** and **Feedback** inboxes.
+- **Ask Bob** tab — the topics readers sent, 20 per page, New / Done / Rejected /
+  All, with Done, Rejected and Back to New.
+- **Feedback** (Contact us) inbox.
+- **Settings** — the Events buttons, the Ask Bob button (text, link, on/off) and
+  its thank-you message, and the alert email address.
 - **User Search Data** — an anonymous, **day-by-day** report of what readers
   searched and how many results came back, browsed by month. Days with no
   searches are shown too, marked *"No searches for the day."*
@@ -404,7 +415,7 @@ Bob can get an **email the moment a reader submits something** — one email per
 submission — so nothing sits in an inbox unseen. Alerts fire on:
 
 - a **new comment** (links straight to moderation),
-- a **new "Ask Bob a question"** suggestion,
+- a **new "Ask Bob" topic**,
 - **new feedback** and **Contact** messages.
 
 Every alert goes to a single address (`ADMIN_EMAIL`) and links to the right
@@ -500,7 +511,7 @@ values.
 ## What's built
 
 Everything in the menus is working — feed, question threads, search, archive,
-about, "Ask Bob a question", "Send feedback" / Contact — plus admin moderation,
+about, Ask Bob, Contact — plus admin moderation,
 the User Search Data report, and **email alerts** (see above) on every reader
 submission. Nothing is left stubbed out.
 

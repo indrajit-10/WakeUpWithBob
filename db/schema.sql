@@ -36,14 +36,18 @@ CREATE TABLE IF NOT EXISTS admins (
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
--- "Ask Bob a question" submissions from the right rail. Private — never shown publicly.
-CREATE TABLE IF NOT EXISTS reader_questions (
+-- "Ask Bob" topics readers send from /ask-bob.php for Bob to write about.
+-- Private — never shown publicly. Bob marks each one done or rejected in the admin.
+CREATE TABLE IF NOT EXISTS ask_bob (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  body       TEXT    NOT NULL,
-  email      TEXT,
-  status     TEXT    NOT NULL DEFAULT 'new',            -- new | used | dismissed
-  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+  name       TEXT    NOT NULL DEFAULT '',
+  email      TEXT    NOT NULL DEFAULT '',
+  topic      TEXT    NOT NULL,
+  status     TEXT    NOT NULL DEFAULT 'new',            -- new | done | rejected
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  status_at  TEXT                                       -- when it was last marked done / rejected
 );
+CREATE INDEX IF NOT EXISTS idx_ask_bob_status ON ask_bob(status, created_at);
 
 -- Feedback submissions from the right rail.
 CREATE TABLE IF NOT EXISTS feedback (

@@ -1,9 +1,9 @@
 <?php
 /**
  * Admin · Settings  (  /admin/settings.php  )
- * Edit the maroon sidebar buttons (text + link), and change the inbox that
- * receives alert emails (new comments / questions / feedback) without editing
- * config or redeploying. The API key and the on/off
+ * Edit the Events buttons in the left sidebar, the Ask Bob button and its
+ * thank-you message, and change the inbox that receives alert emails (new
+ * comments / Ask Bob topics / feedback) without editing config or redeploying. The API key and the on/off
  * switch stay in the server's config/env (secrets don't belong in the database);
  * this page shows their current state read-only and lets Bob send a test alert.
  */
@@ -34,37 +34,98 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             setting_set('alert_email', $email);   // empty clears the override → falls back to ADMIN_EMAIL
             redirect('/admin/settings.php?saved=1');
         }
-    } elseif (isset($_POST['save_ctas'])) {
-        // Sidebar buttons. A link must be a full http(s) address; an empty text or
-        // link (or "Show" unticked) simply hides that button on the site.
-        $ctaPosted = [];
-        foreach (array_keys(sidebar_cta_defaults()) as $n) {
-            $raw = $_POST["cta{$n}_url"] ?? '';
-            $raw = is_string($raw) ? trim($raw) : '';
-            $url = clean_http_url($raw);
-            if (mb_strlen($raw) > 2000) {          // refused rather than cut short: the end may be tracking tags
-                $errors[] = "Button {$n}: that link is too long (2000 characters at most).";
-                $url = '';
-            } elseif ($raw !== '' && $url === '') {
-                $errors[] = "Button {$n}: the link must be a full web address starting with https://";
+    } elseif (isset($_POST['save_events']) || isset($_POST['ev_action'])) {
+        // Events buttons. The rows come back in the order shown. Move up / down,
+        // Delete and Add only change the form (nothing is saved until "Save
+        // buttons"), so a slip is undone by leaving the page.
+        $rows = [];
+        $posted = is_array($_POST['ev'] ?? null) ? $_POST['ev'] : [];
+        ksort($posted, SORT_NUMERIC);
+        foreach ($posted as $r) {
+            if (is_array($r)) {
+                $rows[] = [
+                    'text' => clip($r['text'] ?? '', 60),
+                    'url'  => is_string($r['url'] ?? null) ? trim($r['url']) : '',
+                    'icon' => is_string($r['icon'] ?? null) && array_key_exists($r['icon'], event_button_icons()) ? $r['icon'] : '',
+                    'on'   => !empty($r['on']),
+                ];
             }
-            $icon = $_POST["cta{$n}_icon"] ?? '';
-            $ctaPosted[$n] = [
-                'icon' => is_string($icon) && array_key_exists($icon, sidebar_cta_icons()) ? $icon : '',
-                'text' => clip($_POST["cta{$n}_text"] ?? '', 40),
-                'url'  => $url !== '' ? $url : $raw,
-                'on'   => !empty($_POST["cta{$n}_on"]),
-            ];
+        }
+        $rows   = array_slice($rows, 0, EVENT_BUTTONS_MAX);
+        $action = is_string($_POST['ev_action'] ?? null) ? $_POST['ev_action'] : '';
+        if ($action !== '') {
+            if ($action === 'add') {
+                if (count($rows) < EVENT_BUTTONS_MAX) {
+                    $rows[] = ['text' => '', 'url' => '', 'icon' => '', 'on' => true];
+                } else {
+                    $errors[] = 'There can be at most ' . EVENT_BUTTONS_MAX . ' buttons.';
+                }
+            } elseif (preg_match('/^(up|down|delete):(\d+)\z/', $action, $m) && isset($rows[(int) $m[2]])) {
+                $k = (int) $m[2];
+                if ($m[1] === 'delete') {
+                    array_splice($rows, $k, 1);
+                } else {
+                    $to = $m[1] === 'up' ? $k - 1 : $k + 1;
+                    if (isset($rows[$to])) {
+                        [$rows[$k], $rows[$to]] = [$rows[$to], $rows[$k]];
+                    }
+                }
+            }
+            $evForm    = $rows;
+            $evUnsaved = true;
+        } else {
+            // Save. A row with neither text nor link is dropped; otherwise both are
+            // needed, and the link must be a full http(s) address.
+            $keep = [];
+            foreach ($rows as $k => $r) {
+                $n = $k + 1;
+                if (trim($r['text']) === '' && $r['url'] === '') {
+                    continue;
+                }
+                $url = clean_http_url($r['url']);
+                if (trim($r['text']) === '') {
+                    $errors[] = "Button {$n}: add the button text (or clear the link to remove the button).";
+                }
+                if (mb_strlen($r['url']) > 2000) {          // refused rather than cut short: the end may be tracking tags
+                    $errors[] = "Button {$n}: that link is too long (2000 characters at most).";
+                } elseif ($url === '') {
+                    $errors[] = "Button {$n}: the link must be a full web address starting with https://";
+                }
+                $keep[] = ['text' => trim($r['text']), 'url' => $url, 'icon' => $r['icon'], 'on' => $r['on']];
+            }
+            if (!$errors) {
+                event_buttons_save($keep);
+                redirect('/admin/settings.php?events=1');   // no #anchor: the message at the top must stay visible
+            }
+            $evForm    = $rows;
+            $evUnsaved = true;
+        }
+    } elseif (isset($_POST['save_askbob'])) {
+        // The Ask Bob button and the thank-you message on the Ask Bob page.
+        $askOn   = !empty($_POST['askbob_on']);
+        $askText = clip($_POST['askbob_text'] ?? '', 40);
+        $askRaw  = is_string($_POST['askbob_url'] ?? null) ? trim($_POST['askbob_url']) : '';
+        $askUrl  = $askRaw === '' ? '/ask-bob.php' : askbob_clean_link($askRaw);
+        $thanks  = is_string($_POST['askbob_thanks'] ?? null) ? trim(str_replace(["\r\n", "\r"], "\n", $_POST['askbob_thanks'])) : '';
+        if ($askOn && $askText === '') {
+            $errors[] = 'Ask Bob: add the button text, or untick “Show the Ask Bob button”.';
+        }
+        if (mb_strlen($askRaw) > 2000) {
+            $errors[] = 'Ask Bob: that link is too long (2000 characters at most).';
+        } elseif ($askUrl === '') {
+            $errors[] = 'Ask Bob: the link must be a page on this site (like /ask-bob.php) or a full address starting with https://';
+        }
+        if (mb_strlen($thanks) > 1000) {
+            $errors[] = 'Ask Bob: the thank-you message is ' . number_format(mb_strlen($thanks)) . ' characters long; 1,000 at most.';
         }
         if (!$errors) {
-            foreach ($ctaPosted as $n => $c) {
-                setting_set("cta{$n}_text", $c['text']);
-                setting_set("cta{$n}_url", $c['url']);
-                setting_set("cta{$n}_icon", $c['icon']);
-                setting_set("cta{$n}_on", $c['on'] ? '1' : '0');
-            }
-            redirect('/admin/settings.php?ctas=1');   // no #anchor: the message at the top must stay visible
+            setting_set('askbob_btn_on', $askOn ? '1' : '0');
+            setting_set('askbob_btn_text', $askText);
+            setting_set('askbob_btn_url', $askUrl);
+            setting_set('askbob_thanks', $thanks);
+            redirect('/admin/settings.php?askbob=1');
         }
+        $askForm = ['on' => $askOn, 'text' => $askText, 'url' => $askRaw, 'thanks' => $thanks];
     } elseif (isset($_POST['send_test'])) {
         $to = alert_recipient();
         if ($to === '') {
@@ -88,14 +149,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Post/Redirect/Get success + test messages
 if (!$errors) {
     if (!empty($_GET['saved']))            $notice = 'Saved. New alerts will go to the address below.';
-    elseif (!empty($_GET['ctas']))         $notice = 'Saved. The sidebar buttons on the site are updated.';
+    elseif (!empty($_GET['events']))       $notice = 'Saved. The Events buttons in the left sidebar are updated.';
+    elseif (!empty($_GET['askbob']))       $notice = 'Saved. The Ask Bob button and thank-you message are updated.';
     elseif (($_GET['test'] ?? '') === 'sent')   $notice = 'Test alert sent — check the inbox.';
     elseif (($_GET['test'] ?? '') === 'logged') $notice = 'Mail is in log mode, so the test was written to data/mail.log (not emailed).';
     elseif (($_GET['test'] ?? '') === 'failed') $errors[] = 'The test could not be sent. Check the server error log and your Resend key.';
 }
 
-// The sidebar-buttons form shows what was just typed if saving failed, else what is saved.
-$ctaForm = $ctaPosted ?? sidebar_ctas_all();
+// Each form shows what was just typed (if saving failed, or after Move / Delete /
+// Add, which don't save), else what is saved.
+$evForm    = $evForm ?? event_buttons_all();
+$evUnsaved = $evUnsaved ?? false;
+$askForm   = $askForm ?? (askbob_button_settings() + ['thanks' => (string) setting_get('askbob_thanks', '')]);
 
 $currentEmail = (string) setting_get('alert_email', '');
 $effective    = alert_recipient();
@@ -113,7 +178,7 @@ require __DIR__ . '/../../app/views/header.php';
       <div class="admin-header">
         <div>
           <h1>Settings</h1>
-          <p class="muted">The sidebar buttons, and where email alerts are sent when a reader comments, asks a question, or sends feedback.</p>
+          <p class="muted">The Events buttons, the Ask Bob button, and where email alerts are sent when a reader comments, suggests an Ask Bob topic, or sends feedback.</p>
         </div>
       </div>
 
@@ -126,45 +191,85 @@ require __DIR__ . '/../../app/views/header.php';
         </div>
       <?php endif; ?>
 
-      <div class="admin-card" id="sidebar-buttons">
-        <h2>Sidebar buttons</h2>
-        <p class="muted">The maroon buttons at the top of the right-hand column, and of the menu on phones and tablets. They open in a new tab. Untick “Show”, or leave the text or link empty, to hide a button.</p>
+      <div class="admin-card" id="events-buttons">
+        <h2>Events buttons (left sidebar)</h2>
+        <p class="muted">The maroon eCard buttons under the menu in the left sidebar (and in the menu on phones), top to bottom in this order. They open in a new tab. Untick “Show” to hide a button without deleting it.</p>
+        <?php if ($evUnsaved): ?>
+          <div class="admin-msg admin-warn">Not saved yet — press <b>Save buttons</b> to put these changes on the site.</div>
+        <?php endif; ?>
         <form class="admin-form" method="post" action="/admin/settings.php">
           <?= csrf_field() ?>
-          <?php foreach ($ctaForm as $n => $c): ?>
+          <?php /* Enter in a box saves (the first submit button in a form is the one Enter presses). */ ?>
+          <button class="sr-only" type="submit" name="save_events" value="1" tabindex="-1" aria-hidden="true">Save buttons</button>
+          <?php foreach ($evForm as $k => $b): ?>
             <fieldset class="cta-edit">
-              <legend>Button <?= (int) $n ?></legend>
-              <label class="cta-show"><input type="checkbox" name="cta<?= (int) $n ?>_on" value="1"<?= $c['on'] ? ' checked' : '' ?>> Show this button</label>
+              <legend>Button <?= (int) $k + 1 ?></legend>
+              <label class="cta-show"><input type="checkbox" name="ev[<?= (int) $k ?>][on]" value="1"<?= $b['on'] ? ' checked' : '' ?>> Show this button</label>
               <label>
                 <span>Button text</span>
-                <input type="text" name="cta<?= (int) $n ?>_text" value="<?= e($c['text']) ?>" maxlength="40">
+                <input type="text" name="ev[<?= (int) $k ?>][text]" value="<?= e($b['text']) ?>" maxlength="60">
               </label>
               <label>
                 <span>Link</span>
-                <input type="url" name="cta<?= (int) $n ?>_url" value="<?= e($c['url']) ?>" maxlength="2000" placeholder="https://www.123greetings.com/…">
+                <input type="url" name="ev[<?= (int) $k ?>][url]" value="<?= e($b['url']) ?>" maxlength="2000" placeholder="https://www.123greetings.com/…">
               </label>
               <label>
                 <span>Icon</span>
-                <select name="cta<?= (int) $n ?>_icon">
-                  <?php foreach (sidebar_cta_icons() as $key => $icon): ?>
-                    <option value="<?= e($key) ?>"<?= $key === $c['icon'] ? ' selected' : '' ?>><?= e($icon['label']) ?></option>
+                <select name="ev[<?= (int) $k ?>][icon]">
+                  <?php foreach (event_button_icons() as $key => $icon): ?>
+                    <option value="<?= e($key) ?>"<?= $key === $b['icon'] ? ' selected' : '' ?>><?= e($icon['label']) ?></option>
                   <?php endforeach; ?>
                 </select>
               </label>
-              <?php if (trim($c['text']) !== ''): /* how it looks with what is saved now */ ?>
-                <div class="cta-preview"><span class="muted tiny">Preview</span><span class="btn-orange btn-maroon"><?= sidebar_cta_icon_svg($c['icon']) ?><?= e(trim($c['text'])) ?></span></div>
+              <?php if (trim($b['text']) !== ''): ?>
+                <div class="cta-preview"><span class="muted tiny">Preview</span><span class="btn-orange btn-maroon"><?= event_button_icon_svg($b['icon']) ?><?= e(trim($b['text'])) ?></span></div>
               <?php endif; ?>
+              <div class="ev-row-actions">
+                <button class="pill" type="submit" name="ev_action" value="up:<?= (int) $k ?>" formnovalidate<?= $k === 0 ? ' disabled' : '' ?>>↑ Move up</button>
+                <button class="pill" type="submit" name="ev_action" value="down:<?= (int) $k ?>" formnovalidate<?= $k === count($evForm) - 1 ? ' disabled' : '' ?>>↓ Move down</button>
+                <button class="pill ev-delete" type="submit" name="ev_action" value="delete:<?= (int) $k ?>" formnovalidate>Delete</button>
+              </div>
             </fieldset>
           <?php endforeach; ?>
+          <?php if (!$evForm): ?>
+            <p class="muted">No Events buttons — the left sidebar shows none. Add one below.</p>
+          <?php endif; ?>
           <div class="admin-form-actions">
-            <button class="btn-orange" type="submit" name="save_ctas" value="1">Save buttons</button>
+            <button class="pill" type="submit" name="ev_action" value="add" formnovalidate<?= count($evForm) >= EVENT_BUTTONS_MAX ? ' disabled' : '' ?>>+ Add a button</button>
+            <button class="btn-orange" type="submit" name="save_events" value="1">Save buttons</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="admin-card" id="ask-bob">
+        <h2>Ask Bob</h2>
+        <p class="muted">The “Ask Bob” button at the top of the right sidebar (and of the menu on phones), and the message readers see after sending a topic. The topics arrive in <a href="/admin/ask-bob.php">Ask Bob</a>.</p>
+        <form class="admin-form" method="post" action="/admin/settings.php">
+          <?= csrf_field() ?>
+          <label class="cta-show"><input type="checkbox" name="askbob_on" value="1"<?= $askForm['on'] ? ' checked' : '' ?>> Show the Ask Bob button</label>
+          <label>
+            <span>Button text</span>
+            <input type="text" name="askbob_text" value="<?= e($askForm['text']) ?>" maxlength="40">
+          </label>
+          <label>
+            <span>Link</span>
+            <input type="text" name="askbob_url" value="<?= e($askForm['url']) ?>" maxlength="2000" placeholder="/ask-bob.php">
+          </label>
+          <p class="muted tiny">Leave it as <code>/ask-bob.php</code> for the Ask Bob page, or enter a full address starting with https:// (it then opens in a new tab).</p>
+          <label>
+            <span>Thank-you message</span>
+            <textarea name="askbob_thanks" rows="3" maxlength="1000" placeholder="<?= e(ASKBOB_THANKS_DEFAULT) ?>"><?= e($askForm['thanks']) ?></textarea>
+          </label>
+          <p class="muted tiny">Shown on the Ask Bob page after a reader sends a topic. Leave it empty to use the standard message shown in the box.</p>
+          <div class="admin-form-actions">
+            <button class="btn-orange" type="submit" name="save_askbob" value="1">Save</button>
           </div>
         </form>
       </div>
 
       <div class="admin-card">
         <h2>Alert email</h2>
-        <p class="muted">Every new comment, reader question, feedback and contact message is emailed here — one email per submission.</p>
+        <p class="muted">Every new comment, Ask Bob topic, feedback and contact message is emailed here — one email per submission.</p>
         <form class="admin-form" method="post" action="/admin/settings.php">
           <?= csrf_field() ?>
           <label>

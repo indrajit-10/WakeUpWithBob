@@ -2,7 +2,6 @@
 /** Admin left nav. Shows a badge with the count of items needing attention. */
 $active = basename($_SERVER['PHP_SELF']);
 $pendingCount = (int) $pdo->query('SELECT COUNT(*) FROM comments WHERE approved = 0')->fetchColumn();
-$newQuestions = (int) $pdo->query("SELECT COUNT(*) FROM reader_questions WHERE status = 'new'")->fetchColumn();
 $newFeedback  = (int) $pdo->query("SELECT COUNT(*) FROM feedback WHERE status = 'new'")->fetchColumn();
 // Signed up today — the badge on "Subscribers". Guarded so that, if this file
 // reaches the server before db/schema.sql has created the table, the admin
@@ -14,6 +13,13 @@ try {
 } catch (PDOException $e) {
     $newSubscribers = 0;
 }
+// New Ask Bob topics — guarded the same way, in case this file reaches the server
+// before db/schema.sql has created the ask_bob table.
+try {
+    $newAskBob = (int) $pdo->query("SELECT COUNT(*) FROM ask_bob WHERE status = 'new'")->fetchColumn();
+} catch (PDOException $e) {
+    $newAskBob = 0;
+}
 $badge = static fn (int $n): string => $n > 0 ? '<span class="admin-badge">' . $n . '</span>' : '';
 ?>
 <aside class="admin-sidebar">
@@ -22,8 +28,8 @@ $badge = static fn (int $n): string => $n > 0 ? '<span class="admin-badge">' . $
     <a class="admin-nav-link<?= $active === 'index.php' ? ' active' : '' ?>" href="/admin/">Posts</a>
     <a class="admin-nav-link<?= $active === 'stats.php' ? ' active' : '' ?>" href="/admin/stats.php">Stats</a>
     <a class="admin-nav-link<?= $active === 'searches.php' ? ' active' : '' ?>" href="/admin/searches.php">User Search Data</a>
+    <a class="admin-nav-link<?= $active === 'ask-bob.php' ? ' active' : '' ?>" href="/admin/ask-bob.php">Ask Bob <?= $badge($newAskBob) ?></a>
     <a class="admin-nav-link<?= $active === 'comments.php' ? ' active' : '' ?>" href="/admin/comments.php">Comments <?= $badge($pendingCount) ?></a>
-    <a class="admin-nav-link<?= $active === 'questions.php' ? ' active' : '' ?> d-none" href="/admin/questions.php">Reader questions <?= $badge($newQuestions) ?></a>
     <a class="admin-nav-link<?= $active === 'feedback.php' ? ' active' : '' ?>" href="/admin/feedback.php">Contact us<?= $badge($newFeedback) ?></a>
     <a class="admin-nav-link<?= $active === 'subscribers.php' ? ' active' : '' ?>" href="/admin/subscribers.php">Subscribers <?= $badge($newSubscribers) ?></a>
     <a class="admin-nav-link<?= $active === 'settings.php' ? ' active' : '' ?>" href="/admin/settings.php">Settings</a>

@@ -32,7 +32,7 @@ $faqs = [
     ],
     [
         'q' => 'How do I suggest a question for Bob to ask?',
-        'a' => 'Use the “Ask Bob a question” box in the right-hand sidebar on any page. It goes straight to Bob’s desk — privately, never posted publicly — and he reads every one.',
+        'a' => 'Use the “Ask Bob” button at the top of the right-hand sidebar (on a phone, it is in the menu) and tell Bob the topic you would like him to cover. It goes straight to Bob’s desk — privately, never posted publicly — and he reads every one.',
     ],
     [
         'q' => 'Is it free?',

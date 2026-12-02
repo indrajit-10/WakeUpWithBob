@@ -70,6 +70,12 @@ try {
         // the searches table) that a database built before this version is missing.
         $pdo->exec(file_get_contents(__DIR__ . '/../db/schema.sql'));
 
+        // The old "Ask Bob a question" box (hidden since Aug 2026) is gone, and its
+        // table with it; Ask Bob topics now live in the ask_bob table (schema.sql).
+        if ((int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reader_questions'")->fetchColumn() > 0) {
+            $pdo->exec('DROP TABLE reader_questions');
+        }
+
         // older databases also need the post_number column backfilled
         $hasPostNumber = (int) $pdo->query(
             "SELECT COUNT(*) FROM pragma_table_info('questions') WHERE name = 'post_number'"

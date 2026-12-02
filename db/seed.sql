@@ -29,10 +29,10 @@ INSERT INTO comments (id, question_id, parent_id, author_name, body, is_admin_re
  -- Q212
  (11, 212, NULL, 'a reader', 'Toast standing up, half-read news on my phone. Didn''t taste a single bite, if I''m being honest.', 0, 1, 0, '2026-07-07 08:03:00');
 
--- Sample "Ask Bob" questions and feedback so the admin inboxes aren't empty.
-INSERT INTO reader_questions (body, email, status, created_at) VALUES
- ('What''s a song that instantly puts you in a good mood in the morning?', 'jess@example.com', 'new', '2026-07-09 08:02:00'),
- ('Do you make your bed as soon as you''re up, or leave it?', NULL, 'new', '2026-07-09 07:36:00');
+-- Sample "Ask Bob" topics and feedback so the admin inboxes aren't empty.
+INSERT INTO ask_bob (name, email, topic, status, created_at) VALUES
+ ('Jess', 'jess@example.com', 'What''s a song that instantly puts you in a good mood in the morning?', 'new', '2026-07-09 08:02:00'),
+ ('', '', 'Do you make your bed as soon as you''re up, or leave it?', 'new', '2026-07-09 07:36:00');
 
 INSERT INTO feedback (body, email, status, created_at) VALUES
  ('Love this. Could the archive let me jump to a specific date? Would make finding old mornings easier.', 'sam@example.com', 'new', '2026-07-09 06:59:00'),

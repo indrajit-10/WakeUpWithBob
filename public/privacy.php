@@ -32,7 +32,7 @@ require __DIR__ . '/../app/views/header.php';
         <h2>What we collect</h2>
         <ul>
           <li><b>What you post.</b> The comments and replies you submit, and the name you optionally attach to them.</li>
-          <li><b>An email address — only if you give one.</b> When you use “Ask Bob a question”, “Send feedback”, or the Contact form, you may add an email so Bob can reply. It is never required, and never shown publicly.</li>
+          <li><b>An email address — only if you give one.</b> When you use “Ask Bob”, “Send feedback”, or the Contact form, you may add an email so Bob can reply. It is never required, and never shown publicly.</li>
           <li><b>Your email, if you subscribe.</b> When you subscribe to Bob’s posts, we keep your email address, the date and time you signed up, and where you signed up (which post’s Subscribe button, or the sidebar box). Nothing else, and it is never shown publicly.</li>
           <li><b>One small cookie.</b> A session cookie that keeps the site working — and remembers the name you last commented with, on this device. That is the only cookie we set.</li>
           <li><b>Anonymous search logs.</b> The words you type into search and how many results came back, with a timestamp. This is <i>not</i> linked to you — no IP address, no name, no cookie tie-in.</li>

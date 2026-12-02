@@ -53,7 +53,6 @@ require __DIR__ . '/../app/views/header.php';
       <article class="post">
         <p class="post-text">If you would like to communicate with Bob, he can be reached at:
           <a class="contact-mail" href="mailto:<?= e(CONTACT_EMAIL) ?>"><?= e(CONTACT_EMAIL) ?></a>.</p><br>
-        <p class="muted contact-hint d-none">Want to suggest a question for the morning feed instead? Use <b>Ask Bob a question</b> over in the sidebar.</p>
 
         <form class="contact-form" method="post" action="/contact.php">
           <?= csrf_field() ?>

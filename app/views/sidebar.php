@@ -1,21 +1,17 @@
 <?php
-/** Right rail: Ask Bob + Feedback. Forms post to /ask.php and /feedback.php.
+/** Right rail: the Ask Bob button, Bob's card with "Send Email To Bob", and the
+ *  subscribe box. Also shown inside the hamburger menu wherever the right column
+ *  is hidden, so this file is included twice per page (no ids in here).
  *  (The flash confirmation is rendered once as a top banner in header.php.) */
+if (is_file(__DIR__ . '/../ctas.php')) { require_once __DIR__ . '/../ctas.php'; }   // never break the page if it is missing
 ?>
-<div class="widget d-none">
-  <div class="widget-h"><svg class="ico ico-sm"><use href="#i-ask"/></svg>Ask Bob a question</div>
-  <div class="widget-b">
-    <p>Got something you'd love Bob to put to the morning crowd? Send it over — he reads every one.</p>
-    <form method="post" action="/ask.php">
-      <?= csrf_field() ?>
-      <textarea class="w-textarea" name="body" placeholder="What should Bob ask tomorrow?"></textarea>
-      <input class="w-input" type="email" name="email" placeholder="Your email (optional)">
-      <button class="btn-orange" type="submit">Send to Bob</button>
-    </form>
-    <div class="tiny"><span class="dot"></span>Goes to Bob's desk.</div>
-  </div>
+<?php /* "Ask Bob" — same look as "Send Email To Bob". Text, link and on/off are in
+         Admin → Settings → Ask Bob; it leads to /ask-bob.php unless Bob changes it. */
+if (function_exists('askbob_button') && ($__ask = askbob_button())): ?>
+<div class="askbob-wrap">
+  <a class="btn-orange" href="<?= e($__ask['url']) ?>"<?= $__ask['external'] ? ' target="_blank" rel="noopener"' : '' ?>><?= e($__ask['text']) ?></a>
 </div>
-
+<?php endif; ?>
 <div class="widget d-none">
   <div class="widget-h"><svg class="ico ico-sm"><use href="#i-mail"/></svg>Feedback</div>
   <div class="widget-b">
@@ -27,20 +23,6 @@
     </form>
   </div>
 </div>
-
-<?php /* Sidebar buttons — maroon, above "Send Email To Bob". Text and links are
-         edited in Admin → Settings (see app/ctas.php). Open in a new tab; plain
-         "noopener" (no "noreferrer") so 123greetings.com can see the visit came from here. */
-if (is_file(__DIR__ . '/../ctas.php')) { require_once __DIR__ . '/../ctas.php'; }   // never break the page if it is missing
-if (function_exists('sidebar_ctas') && ($__ctas = sidebar_ctas())): ?>
-<div class="widget cta-widget">
-  <div class="widget-b">
-    <?php foreach ($__ctas as $__cta): ?>
-      <a class="btn-orange btn-maroon" href="<?= e($__cta['url']) ?>" target="_blank" rel="noopener"><?= sidebar_cta_icon_svg($__cta['icon']) ?><?= e($__cta['text']) ?></a>
-    <?php endforeach; ?>
-  </div>
-</div>
-<?php endif; ?>
 
 <div class="widget">
   <img src="https://human.123greetings.com/assets/img/Bob-Profile.jpg" width="100%" height="auto" alt="Bob Profile Image">

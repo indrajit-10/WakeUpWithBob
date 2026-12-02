@@ -1,7 +1,8 @@
 <?php
 /**
  * Mobile-only slide-in menu, opened by the header hamburger (data-toggle).
- * Holds the left-nav links plus the Ask Bob / Feedback widgets, so everything
+ * Holds the left-nav links (with the Events buttons) plus the right-rail widgets
+ * (the Ask Bob button, Bob's card, the subscribe box), so everything
  * that lives in the side rails on desktop is reachable on a phone.
  * Hidden entirely on desktop (see .mdrawer in styles.css).
  */

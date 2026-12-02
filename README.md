@@ -337,11 +337,41 @@ break — so selecting a whole paragraph wraps each line. This is deliberate: it
 means ordinary prose, arithmetic like `3 * 4`, and `snake_case` names are never
 mistaken for formatting.
 
-> **Security note.** Post text is HTML-escaped *first*, and only then are the
-> `<strong>` / `<em>` / `<u>` tags introduced by fixed rules in
-> `format_post_text()`. Author input can never contribute a tag or attribute, so
-> pasted HTML (or a `<script>`) is displayed as literal text, never executed.
-> Underline is not standard Markdown; `++…++` is this app's own syntax.
+### HTML in a post (WordPress-style snippets)
+
+A post may also contain a little HTML, typically a snippet copied from
+blog.123greetings.com and placed between two paragraphs. It shows exactly where
+it is placed. Put it on its own line with a blank line above and below, and it
+gets the same gap as any paragraph.
+
+| Allowed | Notes |
+|---|---|
+| `p div span br hr strong b em i u s small sup sub h2 h3 h4 ul ol li blockquote` | `class`, `style`, `title` on any of them |
+| `a href target rel` | https://, http://, mailto:, /path or #anchor; `target="_blank"` always gets `rel="noopener"`, `noreferrer` is never kept (123greetings.com should see the visit came from here) |
+| `img src alt width height` | https:// or /path only (the CSP blocks http:// images); **alt text is required**, a save without it is refused |
+| `figure figcaption`, `[caption align="…" width="…"]…[/caption]` | WordPress's caption shortcode becomes `<figure>` + `<figcaption>` |
+| classes | only `aligncenter alignleft alignright alignnone wp-caption wp-caption-text` |
+| inline `style` | plain values of text-align, colours, font size/weight/style, margins (not negative), padding, borders, width, height, display, float… — never `url()`, `position`, `z-index`, `max-width` or `!important` |
+
+Everything else is removed: `script`, `style`, `iframe`, forms and similar go with
+their contents; any other real tag is unwrapped (its text stays). A `<` that does
+not start a known tag stays ordinary text (`I <3 you`). After saving, the admin
+says what was removed. UTM parameters in links are kept exactly as written.
+
+> **Security note.** A plain post (no `<` and no `[caption]`) is rendered exactly
+> as before: HTML-escaped *first*, then the `<strong>` / `<em>` / `<u>` tags are
+> introduced by fixed rules in `format_post_text()`. A post with HTML is parsed
+> (PHP DOM) and a **new** document is written from it by `post_html_render()`,
+> holding only the tags and attributes above, each value checked; text between
+> the tags gets the plain-post treatment. Author markup never reaches the page
+> as written. Without PHP's DOM extension, readers see the words only, and the
+> admin refuses to save HTML. Underline is not standard Markdown; `++…++` is this
+> app's own syntax.
+
+To see a post before it is public, give it a future publish date. Admin → All
+posts then shows a **Preview** button on it, and the message after saving has a
+**Preview it** link. A scheduled post opens for a signed-in admin (with a note)
+and is a 404 for everyone else.
 
 ## Search
 

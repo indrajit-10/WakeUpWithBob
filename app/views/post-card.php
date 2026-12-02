@@ -19,7 +19,7 @@ $hl = $highlightTerms ?? [];
   <?php if (trim((string) $q['title']) !== ''): ?>
     <h2 class="post-title"><a href="/question.php?id=<?= $qid ?>"><?= e_highlight($q['title'], $hl) ?></a></h2>
   <?php endif; ?>
-  <p class="post-text post-body"><?= format_post_text($q['body'], $hl) ?></p>
+  <div class="post-text post-body"><?= format_post_text($q['body'], $hl) ?></div>
 
   <?php if (!empty($q['image_url'])): ?>
     <div class="post-img" style="background-image:url('<?= e(css_url_value($q['image_url'])) ?>')"></div>

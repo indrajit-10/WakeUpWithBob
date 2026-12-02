@@ -11,8 +11,12 @@ if ($questionId <= 0) {
 }
 
 // A scheduled post (publish date still in the future) must not be readable by URL —
-// otherwise a guessed or shared id would leak it before its morning.
-$stmt = $pdo->prepare('SELECT * FROM questions WHERE id = ? AND ' . published_sql() . ' LIMIT 1');
+// otherwise a guessed or shared id would leak it before its morning. The one
+// exception is Bob, signed in to admin: he can open it to check how it looks.
+$isAdminPreview = !empty($_SESSION['admin_id'])   // signed in, and not idle past the admin time-out
+    && time() - (int) ($_SESSION['admin_last_seen'] ?? 0) <= (defined('ADMIN_IDLE_TIMEOUT') ? (int) ADMIN_IDLE_TIMEOUT : 1800);
+$stmt = $pdo->prepare('SELECT * FROM questions WHERE id = ?'
+    . ($isAdminPreview ? '' : ' AND ' . published_sql()) . ' LIMIT 1');
 $stmt->execute([$questionId]);
 $question = $stmt->fetch();
 if (!$question) {
@@ -175,6 +179,10 @@ require __DIR__ . '/../app/views/header.php';
         All mornings
       </a>
 
+      <?php if (is_scheduled($question['created_at'])): ?>
+        <div class="preview-note">Preview: this post is scheduled for <?= e(fmt_datetime($question['created_at'])) ?>. Only you can see it, because you are signed in to admin.</div>
+      <?php endif; ?>
+
       <!-- the question, presented like a lead post -->
       <article class="post post--lead">
         <div class="post-meta">
@@ -187,7 +195,7 @@ require __DIR__ . '/../app/views/header.php';
         <?php if (trim((string) $question['title']) !== ''): ?>
           <h1 class="post-title lead-title"><?= e($question['title']) ?></h1>
         <?php endif; ?>
-        <p class="post-text post-body"><?= format_post_text($question['body']) ?></p>
+        <div class="post-text post-body"><?= format_post_text($question['body']) ?></div>
 
         <?php if (!empty($question['image_url'])): ?>
           <div class="post-img" style="background-image:url('<?= e(css_url_value($question['image_url'])) ?>')"></div>

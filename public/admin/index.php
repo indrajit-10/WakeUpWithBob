@@ -6,6 +6,9 @@ $showSearch = false;
 $notice = '';
 $errors = [];
 $editQuestion = null;
+// What Bob typed, put back into the form when a save is refused, so nothing is lost.
+$form = ['title' => '', 'body' => '', 'image_url' => '', 'publish_at' => ''];
+$editPublishInput = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
@@ -37,15 +40,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif (!empty($_POST['edit_question_id'])) {
             $id       = post_int('edit_question_id');
             $title    = clip($_POST['title'] ?? '', 200);
-            $body     = clip($_POST['body'] ?? '', 8000);
+            $body     = clip($_POST['body'] ?? '', POST_BODY_MAX * 10);
             $imageUrl = clean_http_url($_POST['image_url'] ?? '');
             $publishAt = local_input_to_utc($_POST['publish_at'] ?? '');
-            if ($body === '') {
-                $errors[] = 'Please write the post itself — a title is optional, the text is not.';
+            $errors   = post_form_errors($body, $publishAt);
+            $check    = $errors ? ['errors' => [], 'notes' => []] : post_body_check($body);
+            $errors   = array_merge($errors, $check['errors']);
+            if ($errors) {
+                // Show the form again with the changes just typed, not the stored post.
                 $editQuestion = get_question($id);
-            } elseif (($_POST['publish_at'] ?? '') !== '' && $publishAt === null) {
-                $errors[] = 'That publish date could not be read — please pick it again.';
-                $editQuestion = get_question($id);
+                if ($editQuestion) {
+                    $editQuestion['title']     = $title;
+                    $editQuestion['body']      = $body;
+                    $editQuestion['image_url'] = clip($_POST['image_url'] ?? '', 2000);
+                    $editPublishInput          = clip($_POST['publish_at'] ?? '', 40);
+                }
             } else {
                 // The date field is prefilled to minute precision, so a submit that
                 // never touched it would otherwise rewrite created_at and drop the
@@ -57,28 +66,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $publishAt = null;   // unchanged — leave created_at exactly as it is
                 }
                 update_question($id, $title, $body, $imageUrl !== '' ? $imageUrl : null, $publishAt);
-                redirect('/admin/?updated=1');
+                $_SESSION['admin_post_notes'] = $check['notes'];
+                redirect('/admin/?updated=1&id=' . $id);
             }
         } else {
             $title    = clip($_POST['title'] ?? '', 200);
-            $body     = clip($_POST['body'] ?? '', 8000);
+            $body     = clip($_POST['body'] ?? '', POST_BODY_MAX * 10);
             $imageUrl = clean_http_url($_POST['image_url'] ?? '');
             $publishAt = local_input_to_utc($_POST['publish_at'] ?? '');
-            if ($body === '') {
-                $errors[] = 'Please write the post itself — a title is optional, the text is not.';
-            } elseif (($_POST['publish_at'] ?? '') !== '' && $publishAt === null) {
-                $errors[] = 'That publish date could not be read — please pick it again.';
+            $errors   = post_form_errors($body, $publishAt);
+            $check    = $errors ? ['errors' => [], 'notes' => []] : post_body_check($body);
+            $errors   = array_merge($errors, $check['errors']);
+            if ($errors) {
+                $form = [
+                    'title'      => $title,
+                    'body'       => $body,
+                    'image_url'  => clip($_POST['image_url'] ?? '', 2000),
+                    'publish_at' => clip($_POST['publish_at'] ?? '', 40),
+                ];
             } else {
                 $newId = create_question($title, $body, $imageUrl !== '' ? $imageUrl : null, $publishAt);
+                $_SESSION['admin_post_notes'] = $check['notes'];
                 // Tell Bob where it actually went: scheduled, straight to the archive
                 // (backdated past the 7-day home window), or live on the feed.
                 $where = is_scheduled($publishAt) ? 'scheduled'
                     : (($publishAt !== null && db_time($publishAt) < time() - 7 * 86400) ? 'archived' : '1');
-                redirect('/admin/?created=' . $where);
+                redirect('/admin/?created=' . $where . '&id=' . $newId);
             }
         }
     }
 }
+
+/** The checks every save shares: a body, not too long, a readable date. */
+function post_form_errors(string $body, ?string $publishAt): array {
+    if ($body === '') {
+        return ['Please write the post itself — a title is optional, the text is not.'];
+    }
+    if (mb_strlen($body) > POST_BODY_MAX) {
+        return ['The post is ' . number_format(mb_strlen($body)) . ' characters long; the limit is '
+            . number_format(POST_BODY_MAX) . '. Please shorten it — nothing was saved.'];
+    }
+    if (($_POST['publish_at'] ?? '') !== '' && $publishAt === null) {
+        return ['That publish date could not be read — please pick it again.'];
+    }
+    return [];
+}
+
+// Things the HTML cleaner changed in the post just saved (shown once, after the redirect).
+$postNotes = [];
+if (admin_logged_in() && !empty($_SESSION['admin_post_notes']) && is_array($_SESSION['admin_post_notes'])) {
+    $postNotes = $_SESSION['admin_post_notes'];
+}
+unset($_SESSION['admin_post_notes']);
 
 // which post are we editing? (GET ?edit=)
 if (admin_logged_in() && !$editQuestion && !empty($_GET['edit'])) {
@@ -92,6 +131,19 @@ if (!$errors) {
     elseif (!empty($_GET['created'])) $notice = 'Your new morning post is live on the feed.';
     elseif (!empty($_GET['updated'])) $notice = 'Your changes were saved.';
     elseif (!empty($_GET['deleted'])) $notice = 'The post was deleted from the feed.';
+}
+
+// The post just saved is scheduled: say when it goes live and link to its preview
+// (question.php shows a scheduled post only to a signed-in admin).
+$previewId = 0;
+$savedId   = is_scalar($_GET['id'] ?? null) ? (int) $_GET['id'] : 0;
+if (!$errors && $savedId > 0 && admin_logged_in() && (!empty($_GET['created']) || !empty($_GET['updated']))) {
+    $saved = get_question($savedId);
+    if ($saved && is_scheduled($saved['created_at'])) {
+        $previewId = (int) $saved['id'];
+        $notice = (!empty($_GET['updated']) ? 'Your changes were saved. It' : 'Saved. It')
+            . ' will publish by itself on ' . fmt_datetime($saved['created_at']) . '.';
+    }
 }
 
 // paginated history of ALL posts (10 per page) — only when logged in
@@ -163,7 +215,14 @@ require __DIR__ . '/../../app/views/header.php';
         </div>
 
         <?php if ($notice !== ''): ?>
-          <div class="admin-msg admin-success"><?= e($notice) ?></div>
+          <div class="admin-msg admin-success"><?= e($notice) ?><?php if ($previewId): ?>
+            <a href="/question.php?id=<?= $previewId ?>" target="_blank" rel="noopener" style="margin-left:6px; font-weight:700; text-decoration:underline">Preview it</a><?php endif; ?></div>
+        <?php endif; ?>
+        <?php if ($postNotes): ?>
+          <div class="admin-msg admin-warn">
+            <b>Saved — but please check the post:</b>
+            <ul><?php foreach ($postNotes as $note): ?><li><?= e($note) ?></li><?php endforeach; ?></ul>
+          </div>
         <?php endif; ?>
         <?php if ($errors): ?>
           <div class="admin-msg admin-error">
@@ -183,10 +242,11 @@ require __DIR__ . '/../../app/views/header.php';
                 <label for="edit-body">Post</label>
                 <?php $editorTarget = 'edit-body'; include __DIR__ . '/../../app/views/editor-toolbar.php'; ?>
                 <textarea id="edit-body" name="body" rows="12" data-editor-field required><?= e($editQuestion['body']) ?></textarea>
+              <p class="editor-help">HTML works too: links, images (each needs alt text), <code>[caption]…[/caption]</code> and the WordPress classes <code>aligncenter</code>, <code>alignleft</code>, <code>alignright</code>. Put each image on its own line, with a blank line above and below. To see a post before it goes public, give it a future publish date, save, then open it from “All posts” below.</p>
               </div>
               <label><span>Image URL (optional)</span><input type="url" name="image_url" value="<?= e($editQuestion['image_url'] ?? '') ?>"></label>
               <label><span>Publish date &amp; time</span>
-                <input type="datetime-local" name="publish_at" value="<?= e(utc_to_local_input($editQuestion['created_at'])) ?>">
+                <input type="datetime-local" name="publish_at" value="<?= e($editPublishInput ?? utc_to_local_input($editQuestion['created_at'])) ?>">
               </label>
               <p class="muted tiny pub-hint">A past date files it straight into the archive; a future date holds it back until then. Times are <?= e(defined('APP_TIMEZONE') ? APP_TIMEZONE : 'UTC') ?>.</p>
               <div class="admin-form-actions">
@@ -199,15 +259,16 @@ require __DIR__ . '/../../app/views/header.php';
             <p>Create a new morning question that appears on the public home page.</p>
             <form class="admin-form" method="post" action="/admin/">
               <?= csrf_field() ?>
-              <label><span>Title <span class="opt">(optional)</span></span><input type="text" name="title" placeholder="Leave blank to post without a heading"></label>
+              <label><span>Title <span class="opt">(optional)</span></span><input type="text" name="title" placeholder="Leave blank to post without a heading" value="<?= e($form['title']) ?>"></label>
               <div class="editor-label">
                 <label for="post-body">Post</label>
                 <?php $editorTarget = 'post-body'; include __DIR__ . '/../../app/views/editor-toolbar.php'; ?>
-                <textarea id="post-body" name="body" rows="12" data-editor-field placeholder="Write this morning's post. Your line breaks are kept exactly as you type them." required></textarea>
+                <textarea id="post-body" name="body" rows="12" data-editor-field placeholder="Write this morning's post. Your line breaks are kept exactly as you type them." required><?= e($form['body']) ?></textarea>
+              <p class="editor-help">HTML works too: links, images (each needs alt text), <code>[caption]…[/caption]</code> and the WordPress classes <code>aligncenter</code>, <code>alignleft</code>, <code>alignright</code>. Put each image on its own line, with a blank line above and below. To see a post before it goes public, give it a future publish date, save, then open it from “All posts” below.</p>
               </div>
-              <label><span>Image URL (optional)</span><input type="url" name="image_url" placeholder="https://example.com/photo.jpg"></label>
+              <label><span>Image URL (optional)</span><input type="url" name="image_url" placeholder="https://example.com/photo.jpg" value="<?= e($form['image_url']) ?>"></label>
               <label><span>Publish date &amp; time <span class="opt">(optional)</span></span>
-                <input type="datetime-local" name="publish_at" value="">
+                <input type="datetime-local" name="publish_at" value="<?= e($form['publish_at']) ?>">
               </label>
               <p class="muted tiny pub-hint">Leave blank to publish now. A <b>past</b> date backdates it into the archive; a <b>future</b> date schedules it — it appears by itself, no cron needed. Times are <?= e(defined('APP_TIMEZONE') ? APP_TIMEZONE : 'UTC') ?>.</p>
               <button class="btn-orange" type="submit">Publish to feed</button>
@@ -236,6 +297,9 @@ require __DIR__ . '/../../app/views/header.php';
                   </div>
                   <div class="post-hist-actions">
                     <a class="pill" href="/admin/?edit=<?= (int) $q['id'] ?>#compose">Edit</a>
+                    <?php if (is_scheduled($q['created_at'])): /* not public yet: only a signed-in admin can open it */ ?>
+                      <a class="pill" href="/question.php?id=<?= (int) $q['id'] ?>" target="_blank" rel="noopener">Preview</a>
+                    <?php endif; ?>
                     <?php
                       /* Deleting a post is a hard DELETE with no undo, and questions.id is
                          ON DELETE CASCADE, so every comment on it goes too -- approved and

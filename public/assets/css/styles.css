@@ -357,6 +357,13 @@ a{color:inherit; text-decoration:none}
 .admin-msg{border-radius:var(--radius); padding:12px 14px; margin-bottom:14px; border:1px solid var(--border)}
 .admin-success{background:var(--green-tint); color:var(--green)}
 .admin-error{background:var(--red-tint); color:var(--red)}
+/* "Saved — but please check": what the HTML cleaner changed in a post */
+.admin-warn{background:#FFF6E0; color:#7A5300; border-color:#F1DDA8}
+.admin-warn ul, .admin-error ul{margin:6px 0 0; padding-left:20px}
+.admin-card .editor-help{font-size:12.5px; line-height:1.5; color:var(--meta); margin:6px 0 0}
+.editor-help code{font-size:12px; background:var(--pill); border-radius:4px; padding:0 4px}
+/* question.php, signed in to admin: "this post is scheduled, only you can see it" */
+.preview-note{background:#FFF6E0; color:#7A5300; border:1px solid #F1DDA8; border-radius:var(--radius); padding:10px 14px; margin-bottom:14px; font-size:.92rem}
 .admin-list{list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:10px}
 .admin-list li{display:flex; justify-content:space-between; gap:10px; align-items:center; background:var(--elev); border-radius:10px; padding:10px 12px}
 .admin-list span{color:var(--meta); font-size:.85rem}
@@ -520,6 +527,45 @@ mark{background:var(--orange-tint); color:inherit; border-radius:4px; padding:0 
 .post-body strong{font-weight:800}
 .post-body em{font-style:italic}
 .post-body u{text-decoration:underline; text-underline-offset:2px}
+
+/* HTML inside a post body (cleaned by format_post_text in app/helpers.php):
+   WordPress-style images, captions and alignment classes, so a snippet copied
+   from blog.123greetings.com looks the same here. Spacing between paragraphs
+   comes only from the blank lines Bob types, so blocks carry no margins of
+   their own and a snippet gets the same gap above and below as any paragraph. */
+.post-body :is(p, div, figure, blockquote, ul, ol, h2, h3, h4){margin-top:0; margin-bottom:0}
+.post-body *{max-width:100% !important}          /* nothing in a post is ever wider than its column */
+.post-body img{height:auto !important; vertical-align:middle; border-radius:6px}
+.post-body img:not(.aligncenter, .alignleft, .alignright, figure img){margin-block:4px}   /* two pictures in a row keep a gap when they wrap */
+/* a captioned picture is as wide as the picture, like on WordPress */
+.post-body figure{margin-left:0; margin-right:0; text-align:center}
+.post-body figure, .post-body figure.aligncenter, .post-body figure.alignleft, .post-body figure.alignright{display:table}
+.post-body figure > figcaption{display:table-caption; caption-side:bottom}
+.post-body .aligncenter{display:block; margin-left:auto; margin-right:auto}
+.post-body .alignleft{float:left; margin:4px 18px 8px 0}
+.post-body .alignright{float:right; margin:4px 0 8px 18px}
+.post-body figcaption{font-size:.86rem; line-height:1.4; color:var(--meta); margin-top:6px; text-align:center}
+.post-body a{color:var(--blue); text-decoration:underline; text-underline-offset:2px}
+.post-body a:has(img){text-decoration:none}
+.post-body h2, .post-body h3, .post-body h4{line-height:1.3; font-weight:700}
+.post-body h2{font-size:1.2rem}
+.post-body h3{font-size:1.1rem}
+.post-body h4{font-size:1rem}
+.post-body ul, .post-body ol{padding-left:1.4em}
+.post-body blockquote{margin-left:0; margin-right:0; padding:2px 0 2px 14px; border-left:3px solid var(--border); color:var(--meta)}
+.post-body hr{border:0; border-top:1px solid var(--border); margin:0}
+.post-body::after{content:""; display:table; clear:both}   /* a left/right image never pokes out below the post */
+/* Too narrow for text beside a left/right picture: stack it, centred, with one
+   line's gap below. Decided by the post's own width (sidebars make the column
+   narrow on tablets and small laptops too); the screen-width rule is the
+   fallback for browsers without container queries. */
+@media (max-width:480px){
+  .post-body .alignleft, .post-body .alignright{float:none; display:block; margin:0 auto 1.62em; margin-bottom:1lh}
+}
+.post-body:has(.alignleft, .alignright){container-type:inline-size}
+@container (max-width:520px){
+  .post-body .alignleft, .post-body .alignright{float:none; display:block; margin:0 auto 1.62em; margin-bottom:1lh}
+}
 .admin-form-actions{display:flex; align-items:center; gap:10px}
 .admin-form-actions .btn-orange{width:auto; padding:11px 22px}
 .admin-form-actions .pill{text-decoration:none}

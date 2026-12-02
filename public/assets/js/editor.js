@@ -205,6 +205,20 @@
     });
   });
 
+  /** Bold / italic / underline of one pasted element, from its tag or inline style. */
+  function styleOf(el) {
+    var b = false, i = false, u = false, tag = el.tagName.toLowerCase();
+    if (tag === 'b' || tag === 'strong') { b = true; }
+    if (tag === 'i' || tag === 'em')     { i = true; }
+    if (tag === 'u' || tag === 'ins')    { u = true; }
+    var st = (el.getAttribute('style') || '').toLowerCase();
+    var fw = st.match(/font-weight\s*:\s*([a-z0-9]+)/);
+    if (fw) { var v = fw[1]; if (v === 'bold' || v === 'bolder' || parseInt(v, 10) >= 600) { b = true; } }
+    if (/font-style\s*:\s*italic/.test(st)) { i = true; }
+    if (/text-decoration[^;]*underline/.test(st)) { u = true; }
+    return { b: b, i: i, u: u };
+  }
+
   /** Convert pasted HTML (Word / WordPress / etc.) into the app's plain-text
    *  markers, preserving only bold / italic / underline. The HTML is parsed in a
    *  DETACHED document — never inserted into the page, never executed — so this
@@ -215,18 +229,6 @@
     var SKIP  = /^(script|style|head|title|meta|link)$/;
     var BLOCK = /^(p|div|br|li|tr|h[1-6]|blockquote|section|article|ul|ol|table|pre)$/;
     var tokens = [];
-    function styleOf(el) {
-      var b = false, i = false, u = false, tag = el.tagName.toLowerCase();
-      if (tag === 'b' || tag === 'strong') { b = true; }
-      if (tag === 'i' || tag === 'em')     { i = true; }
-      if (tag === 'u' || tag === 'ins')    { u = true; }
-      var st = (el.getAttribute('style') || '').toLowerCase();
-      var fw = st.match(/font-weight\s*:\s*([a-z0-9]+)/);
-      if (fw) { var v = fw[1]; if (v === 'bold' || v === 'bolder' || parseInt(v, 10) >= 600) { b = true; } }
-      if (/font-style\s*:\s*italic/.test(st)) { i = true; }
-      if (/text-decoration[^;]*underline/.test(st)) { u = true; }
-      return { b: b, i: i, u: u };
-    }
     (function walk(node, cur) {
       for (var n = node.firstChild; n; n = n.nextSibling) {
         if (n.nodeType === 3) {
@@ -265,15 +267,120 @@
     return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}/g, ' ').trim();
   }
 
-  // --- rich paste from Word / WordPress: keep bold / italic / underline ---------
+  /** Does this plain text look like HTML code or a [caption] shortcode (copied from
+   *  WordPress's Text tab, a code editor, an email)? Then it is pasted exactly as is. */
+  function looksLikeSource(text) {
+    return /<\/?(div|p|a|img|figure|figcaption|span|br|h[2-4]|ul|ol|li|blockquote|strong|em|b|i|u)\b[^>]*>/i.test(text) ||
+      /\[caption[\s\]]/i.test(text);
+  }
+
+  /** Convert pasted HTML that holds images or links (WordPress's Visual tab, a web
+   *  page) into the HTML this site accepts: links, https:// images with their alt
+   *  text, captions, and centred / right-aligned blocks. Bold, italic and underline
+   *  become **, * and ++ as before; other formatting falls away. Parsed in a
+   *  DETACHED document — never inserted into the page, never executed. The server
+   *  cleans the result again when the post is shown, so nothing here is trusted. */
+  function htmlToSource(html) {
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var SKIP  = /^(script|style|head|title|meta|link|noscript|template|iframe|object|embed|svg|math|form|button|input|select|textarea)$/;
+    var BLOCK = /^(p|div|li|tr|h[1-6]|blockquote|section|article|ul|ol|table|pre|dl|dt|figure)$/;
+    var KEEP  = /^(alignleft|aligncenter|alignright|alignnone|wp-caption|wp-caption-text)$/;
+    function esc(v) { return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function classes(el) {
+      return (el.getAttribute('class') || '').split(/\s+/).filter(function (c) { return KEEP.test(c); });
+    }
+    function textAlign(el) {
+      var m = (el.getAttribute('style') || '').toLowerCase().match(/text-align\s*:\s*(center|right)/);
+      return m ? m[1] : (classes(el).indexOf('aligncenter') !== -1 && !/^img$/i.test(el.tagName) ? 'center' : '');
+    }
+    function wrapStyle(text, st) {
+      var lead = (text.match(/^\s*/) || [''])[0], tail = (text.match(/\s*$/) || [''])[0];
+      var core = text.slice(lead.length, text.length - tail.length);
+      var k = (st.u ? 'u' : '') + (st.b ? 'b' : '') + (st.i ? 'i' : '');
+      if (core === '' || k === '' || /[<>]/.test(core)) { return text; }   // never put markers around tags
+      return lead + '\uE000' + k + '\uE002' + core + '\uE001' + k + '\uE002' + tail;   // placeholders, see the end
+    }
+    function marks(k, closing) {
+      var m = { u: MARKERS.underline, b: MARKERS.bold, i: MARKERS.italic }, s = '';
+      k.split('').forEach(function (c) { s = closing ? m[c] + s : s + m[c]; });
+      return s;
+    }
+    function walk(node, st) {
+      var out = '';
+      for (var n = node.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) { out += wrapStyle(n.nodeValue.replace(/[\uE000-\uE002]/g, '').replace(/\s+/g, ' ').replace(/</g, '&lt;').replace(/>/g, '&gt;'), st); continue; }
+        if (n.nodeType !== 1) { continue; }
+        var tag = n.tagName.toLowerCase();
+        if (SKIP.test(tag)) { continue; }
+        if (tag === 'br') { out += '\n'; continue; }
+        if (tag === 'img') {
+          var src = n.getAttribute('src') || '';
+          if (!/^https:\/\//i.test(src)) { continue; }        // the site shows https:// images only
+          var a = '';
+          if (classes(n).length) { a += ' class="' + classes(n).join(' ') + '"'; }
+          a += ' src="' + esc(src) + '" alt="' + esc(n.getAttribute('alt') || '') + '"';
+          ['width', 'height'].forEach(function (k) {
+            var v = n.getAttribute(k);
+            if (v && /^\d{1,4}$/.test(v)) { a += ' ' + k + '="' + v + '"'; }
+          });
+          out += '<img' + a + ' />';
+          continue;
+        }
+        var s = styleOf(n), inner;
+        var cur = { b: st.b || s.b, i: st.i || s.i, u: st.u || s.u };
+        if (tag === 'a') {
+          var href = n.getAttribute('href') || '';
+          inner = walk(n, cur);
+          if (!/^(https?:\/\/|mailto:|\/[^\/\\]|#)/i.test(href)) { out += inner; continue; }
+          var at = (n.getAttribute('title') ? ' title="' + esc(n.getAttribute('title')) + '"' : '') + ' href="' + esc(href) + '"';
+          if ((n.getAttribute('target') || '').toLowerCase() === '_blank') { at += ' target="_blank" rel="noopener"'; }
+          out += '<a' + at + '>' + inner + '</a>';
+          continue;
+        }
+        var cls = classes(n);
+        // a captioned image: <figure> on a page, <dl class="wp-caption"> in WordPress's Visual tab
+        if (tag === 'figure' || ((tag === 'div' || tag === 'dl') && cls.indexOf('wp-caption') !== -1)) {
+          var w = (n.getAttribute('style') || '').match(/(?:^|;|\s)width\s*:\s*(\d{1,4})px/i);
+          out += '\n<figure' + (cls.length ? ' class="' + cls.join(' ') + '"' : '') + (w ? ' style="width: ' + w[1] + 'px"' : '') + '>'
+            + walk(n, cur).replace(/\s*\n\s*/g, '') + '</figure>\n';
+          continue;
+        }
+        if (tag === 'figcaption' || tag === 'dd' || cls.indexOf('wp-caption-text') !== -1) {
+          inner = walk(n, cur).trim();
+          if (inner !== '') { out += '<figcaption>' + inner + '</figcaption>'; }
+          continue;
+        }
+        inner = walk(n, cur);
+        var align = BLOCK.test(tag) ? textAlign(n) : '';
+        if (align) { out += '\n<div style="text-align: ' + align + ';">' + inner.trim() + '</div>\n'; continue; }
+        out += BLOCK.test(tag) ? '\n' + inner + '\n' : inner;
+      }
+      return out;
+    }
+    return walk(doc.body, { b: false, i: false, u: false })
+      // one run split over two elements (<i>Good mor</i><i>ning</i>) stays one run: *Good morning*
+      .replace(/\uE001([ubi]+)\uE002\uE000\1\uE002/g, '')
+      .replace(/\uE000([ubi]+)\uE002/g, function (m, k) { return marks(k, false); })
+      .replace(/\uE001([ubi]+)\uE002/g, function (m, k) { return marks(k, true); })
+      .replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}/g, ' ').trim();
+  }
+
+  // --- rich paste from Word / WordPress ---------------------------------------
+  //  - HTML code itself (WordPress's Text tab, a code editor): pasted exactly as is;
+  //  - a copied page or WordPress's Visual tab with images or links: turned into
+  //    the HTML this site accepts (htmlToSource);
+  //  - anything else: bold / italic / underline kept as markers, the rest plain text.
   document.addEventListener('paste', function (event) {
     var field = event.target;
     if (!field || field.tagName !== 'TEXTAREA' || !field.hasAttribute('data-editor-field')) { return; }
     var cd = event.clipboardData || window.clipboardData;
     if (!cd) { return; }
+    var plain = cd.getData('text/plain');
+    if (plain && looksLikeSource(plain)) { return; }   // the browser pastes the code as plain text
     var html = cd.getData('text/html');
     if (!html) { return; }                         // plain-text paste — let the browser handle it
-    var markers = htmlToMarkers(html);
+    var markers = /<(img|a)\b/i.test(html) ? htmlToSource(html) : '';
+    if (markers.indexOf('<') === -1) { markers = htmlToMarkers(html); }   // no link or image survived: plain rules
     if (markers === '') { return; }
     event.preventDefault();
     var start = field.selectionStart, end = field.selectionEnd;

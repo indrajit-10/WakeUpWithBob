@@ -539,36 +539,60 @@ function e_highlight(mixed $text, array $terms = []): string {
     return apply_highlight(e(mark_search_terms((string) $text, $terms)));
 }
 
-/** Render an author's post body as safe HTML with light Markdown-style emphasis.
+/** Render an author's post body as safe HTML.
  *
- *  SECURITY: the text is escaped FIRST with e(), so any HTML the author typed is
- *  already inert (&lt;script&gt;) before we touch it. Only then do we introduce a
- *  fixed whitelist of tags — <strong>, <em>, <u> — built by us, never by the input.
- *  There is therefore no path for raw markup or an on* attribute to reach the page.
- *  Line breaks are NOT converted here: `white-space:pre-wrap` on .post-body
- *  already preserves the author's newlines and blank lines exactly as typed.
+ *  A plain post (no "<" and no [caption]) takes exactly the path it always has —
+ *  post_text_to_html(): the text is escaped FIRST with e(), so anything typed is
+ *  inert, and only then do **bold** / *italic* / ++underline++ markers become a
+ *  fixed set of tags built by us.
+ *
+ *  A post that contains HTML (WordPress-style snippets: a linked, centred image,
+ *  a [caption]…[/caption], …) goes through post_html_render(). The browser never
+ *  sees the author's markup: it is parsed, and a NEW document is written from it
+ *  holding only the tags and attributes listed in POST_HTML_TAGS, with every link
+ *  and image address, class and inline style checked. Text in between gets the
+ *  same treatment as a plain post (escaped, then markers, then search hits).
+ *
+ *  Line breaks are NOT converted here: `white-space:pre-wrap` on .post-body keeps
+ *  the author's newlines and blank lines exactly as typed.
  *
  *  Supports  **bold**  __bold__  *italic*  _italic_  ++underline++  — markers must
  *  hug their text (`**like this**`, not `** like this **`) and cannot span lines, so
  *  ordinary prose, maths and snake_case identifiers are left alone. (Markdown has no
  *  underline syntax; ++…++ is our own, matching the admin editor's U button.) */
 function format_post_text(?string $text, array $highlight = []): string {
-    $raw  = (string) $text;
+    $raw = (string) $text;
+    if (post_has_html($raw)) {
+        if (class_exists('DOMDocument')) {
+            return post_html_render($raw, $highlight);
+        }
+        // This server cannot read HTML (no DOM extension): show the words, never the code.
+        $raw = post_html_fallback_text($raw);
+    }
+    return post_text_to_html($raw, $highlight);
+}
+
+/** Emphasis markers → tags, applied to text that is ALREADY escaped.
+ *  Bold before italic, so ** is never mistaken for a pair of single *. */
+const POST_MARKER_RULES = [
+    '/\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/u'                => '<strong>$1</strong>',
+    '/(?<![\w_])__(?!\s)([^_\n]+?)(?<!\s)__(?![\w_])/u' => '<strong>$1</strong>',
+    '/\+\+(?!\s)([^+\n]+?)(?<!\s)\+\+/u'                => '<u>$1</u>',
+    '/(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/u' => '<em>$1</em>',
+    '/(?<![\w_])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w_])/u'   => '<em>$1</em>',
+];
+
+/** Plain text → safe HTML: escape, then **markers**, then search hits. This is the
+ *  whole renderer for a plain post, and it is run on every piece of text between
+ *  the tags of an HTML post. */
+function post_text_to_html(string $raw, array $highlight = []): string {
     // Mark search hits in the RAW text first; the sentinels survive escaping and only
     // become <mark> at the very end, so highlighting never widens what HTML can appear.
     if ($highlight) {
         $raw = mark_search_terms($raw, $highlight);
     }
     $html = e($raw);                     // escape first — nothing raw survives this
-    $rules = [
-        // bold before italic, so ** is never mistaken for a pair of single *
-        '/\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/u'              => '<strong>$1</strong>',
-        '/(?<![\w_])__(?!\s)([^_\n]+?)(?<!\s)__(?![\w_])/u' => '<strong>$1</strong>',
-        '/\+\+(?!\s)([^+\n]+?)(?<!\s)\+\+/u'                => '<u>$1</u>',
-        '/(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/u' => '<em>$1</em>',
-        '/(?<![\w_])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w_])/u'   => '<em>$1</em>',
-    ];
-    foreach ($rules as $pattern => $replacement) {
+    foreach (POST_MARKER_RULES as $pattern => $replacement) {
         $out = preg_replace($pattern, $replacement, $html);
         if ($out !== null) {             // on a regex failure keep the safe escaped text
             $html = $out;
@@ -585,6 +609,586 @@ function strip_post_markup(?string $text): string {
     return $out ?? $t;
 }
 
+/* ---------------------------------------------------------------------------
+ * HTML inside a post body
+ *
+ * The admin may paste WordPress-style snippets between paragraphs. Only what is
+ * listed here can reach a reader; everything else is removed (dangerous tags with
+ * their contents) or unwrapped (any other real tag: its text stays, the tag goes).
+ * ------------------------------------------------------------------------- */
+
+/** Longest post body the admin may save, in characters. */
+const POST_BODY_MAX = 20000;
+
+/** Tags kept => the attributes each may carry on top of class, style and title. */
+const POST_HTML_TAGS = [
+    'p' => [], 'div' => [], 'span' => [], 'br' => [], 'hr' => [],
+    'strong' => [], 'b' => [], 'em' => [], 'i' => [], 'u' => [], 's' => [],
+    'small' => [], 'sup' => [], 'sub' => [],
+    'h2' => [], 'h3' => [], 'h4' => [],
+    'ul' => [], 'ol' => [], 'li' => [], 'blockquote' => [],
+    'a' => ['href', 'target', 'rel'],
+    'img' => ['src', 'alt', 'width', 'height'],
+    'figure' => [], 'figcaption' => [],
+];
+
+/** Tags that start on their own line; the line break typed right after one of them
+ *  is not drawn again (see post_html_children()). */
+const POST_HTML_BLOCKS = ['p', 'div', 'hr', 'h2', 'h3', 'h4', 'ul', 'ol', 'li', 'blockquote', 'figure', 'figcaption'];
+
+/** Removed together with everything inside them. */
+const POST_HTML_DROP_PAIRED = [
+    'script', 'style', 'iframe', 'object', 'applet', 'noscript', 'noembed', 'noframes', 'template', 'svg', 'math',
+    'form', 'button', 'select', 'textarea', 'datalist', 'video', 'audio', 'canvas', 'map', 'title', 'xmp', 'dialog',
+];
+/** Removed, single tags (no closing tag). */
+const POST_HTML_DROP_SINGLE = ['input', 'meta', 'link', 'base', 'embed', 'param', 'source', 'track', 'area', 'frame', 'frameset', 'keygen'];
+
+/** Other real HTML tags: unwrapped — the tag goes, its text stays. A "<" that starts
+ *  none of the tags in these lists is ordinary text ("I <3 you", "<grin>"). */
+const POST_HTML_UNWRAP = [
+    'h1', 'h5', 'h6', 'section', 'article', 'header', 'footer', 'main', 'nav', 'aside', 'address', 'hgroup',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col', 'center', 'font', 'big', 'tt',
+    'strike', 'del', 'ins', 'mark', 'code', 'pre', 'kbd', 'samp', 'var', 'abbr', 'acronym', 'cite', 'q', 'dfn',
+    'time', 'data', 'label', 'fieldset', 'legend', 'dl', 'dt', 'dd', 'details', 'summary', 'picture', 'bdi', 'bdo',
+    'ruby', 'rt', 'rp', 'wbr', 'meter', 'progress', 'menu', 'output', 'optgroup', 'option',
+];
+
+/** The only classes kept: WordPress's alignment and caption classes. */
+const POST_HTML_CLASSES = ['alignleft', 'aligncenter', 'alignright', 'alignnone', 'wp-caption', 'wp-caption-text'];
+
+/** Inline style properties kept (values are checked too, see post_css_clean()). */
+const POST_CSS_PROPS = [
+    'text-align', 'color', 'background-color', 'font-size', 'font-weight', 'font-style', 'text-decoration',
+    'line-height', 'letter-spacing', 'vertical-align', 'width', 'height', 'display', 'float', 'clear',
+    'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+    'border-color', 'border-width', 'border-style', 'border-radius',
+];
+
+/** Line breaks and lone spaces between tags travel through the HTML parser as these
+ *  private-use characters, because libxml silently drops some whitespace-only text. */
+const POST_NL = "\u{E000}";
+const POST_SP = "\u{E001}";
+
+/** Does this post body contain HTML (or a [caption] shortcode)? */
+function post_has_html(string $raw): bool {
+    return str_contains($raw, '<') || stripos($raw, '[caption') !== false;
+}
+
+/** Regex alternation of every tag name the parser is allowed to see. */
+function post_html_known_re(): string {
+    static $re = null;
+    return $re ??= implode('|', array_merge(array_keys(POST_HTML_TAGS), POST_HTML_UNWRAP));
+}
+
+/** WordPress's [caption …]<a><img></a> Caption text[/caption] → <figure>/<figcaption>.
+ *  Only align (one of WordPress's four classes) and a numeric width are taken from
+ *  the shortcode; the result is cleaned like any other HTML afterwards. */
+function post_caption_shortcodes(string $raw): string {
+    $out = preg_replace_callback('#\[caption\b([^\]]*)\](.*?)\[/caption\]#is', static function (array $m): string {
+        $attrs = [];
+        if (preg_match_all('/([a-z]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\']+))/i', $m[1], $am, PREG_SET_ORDER)) {
+            foreach ($am as $a) {
+                $attrs[strtolower($a[1])] = $a[2] !== '' ? $a[2] : (($a[3] ?? '') !== '' ? $a[3] : ($a[4] ?? ''));
+            }
+        }
+        $align = strtolower($attrs['align'] ?? '');
+        $align = in_array($align, ['alignleft', 'aligncenter', 'alignright', 'alignnone'], true) ? $align : 'alignnone';
+        $width = preg_match('/^\d{1,4}$/', $attrs['width'] ?? '') ? (int) $attrs['width'] : 0;
+        // As in WordPress: the image (optionally inside a link) comes first, the
+        // caption is the text after it — or an old-style caption="…" attribute.
+        $media = $m[2];
+        $text  = '';
+        if (preg_match('#^\s*((?:<a\s[^>]*>\s*)?<img\s[^>]*>(?:\s*</a>)?)(.*)$#is', $m[2], $cm)) {
+            $media = $cm[1];
+            $text  = trim($cm[2]);
+        }
+        if ($text === '' && isset($attrs['caption'])) {
+            $text = $attrs['caption'];
+        }
+        return '<figure class="wp-caption ' . $align . '"' . ($width > 0 ? ' style="width: ' . $width . 'px"' : '') . '>'
+            . $media . ($text !== '' ? '<figcaption class="wp-caption-text">' . $text . '</figcaption>' : '')
+            . '</figure>';
+    }, $raw);
+    return $out ?? $raw;
+}
+
+/** Turn a post body into ASCII HTML that libxml can parse without surprises.
+ *  $report['removed'] collects what was taken out, for the admin form. */
+function post_html_prepare(string $raw, array &$report): string {
+    $raw = str_replace(["\r\n", "\r", POST_NL, POST_SP], ["\n", "\n", '', ''], $raw);
+    $raw = mb_scrub($raw, 'UTF-8');
+    // Control characters are never content, and a NUL would end libxml's input early.
+    $raw = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $raw) ?? $raw;
+    $raw = post_caption_shortcodes($raw);
+
+    // HTML comments (e.g. WordPress block markers) are not content. A comment alone
+    // on its line takes the line with it; one standing between blank lines
+    // (WordPress's <!--more-->) also takes one of them, so the gap stays one.
+    // An unclosed "<!--" is left alone and shown as text below, instead of hiding the rest.
+    $raw = preg_replace('/(?:\A|(?<=\n\n))[ \t]*<!--(?:(?!-->)[^\n])*-->[ \t]*(?:\n[ \t]*(?:\n|\z)|\z)/', '', $raw) ?? $raw;
+    $raw = preg_replace('/^[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)+(?:\n|\z)/m', '', $raw) ?? $raw;
+    $raw = preg_replace('/<!--.*?-->/s', '', $raw) ?? $raw;
+
+    // Dangerous tags go WITH their contents — but only complete ones. A lone
+    // "<script>" with no closing tag is turned into visible text below, so it can
+    // never swallow the rest of the post.
+    $raw = preg_replace_callback('#<(' . implode('|', POST_HTML_DROP_PAIRED) . ')(?=[\s/>])[^>]*>.*?</\1\s*>#is',
+        static function (array $m) use (&$report): string {
+            $report['removed'][] = 'the <' . strtolower($m[1]) . '> tag and everything inside it';
+            return '';
+        }, $raw) ?? $raw;
+    $raw = preg_replace_callback('#<(' . implode('|', POST_HTML_DROP_SINGLE) . ')(?=[\s/>])[^<>]*>#i',
+        static function (array $m) use (&$report): string {
+            $report['removed'][] = 'the <' . strtolower($m[1]) . '> tag';
+            return '';
+        }, $raw) ?? $raw;
+
+    // Snippets that passed through Word or Google Docs come back with curly quotes
+    // around attribute values (href=“…”), which would break every link and image.
+    $raw = preg_replace_callback('#<[a-z][^<>]*>#i', static function (array $m): string {
+        $tag = preg_replace('/=(\s*)[“”„]([^“”„"<>]*)[“”]/u', '=$1"$2"', $m[0]) ?? $m[0];
+        return preg_replace("/=(\\s*)[‘’]([^‘’'<>]*)[‘’]/u", "=\$1'\$2'", $tag) ?? $tag;
+    }, $raw) ?? $raw;
+
+    // A "<" or ">" inside a quoted attribute value (alt="Bob <3 coffee") is part of
+    // the value, not a tag: encode it, so the tag around it still counts as complete.
+    $raw = preg_replace_callback('#<(?:' . post_html_known_re() . ')(?=[\s/>])(?:[^<>"\'=]|=\s*"[^"]*"|=\s*\'[^\']*\'|=)*>#i',
+        static fn (array $m): string => preg_replace_callback('/=\s*(?:"[^"]*"|\'[^\']*\')/',
+            static fn (array $v): string => strtr($v[0], ['<' => '&lt;', '>' => '&gt;']), $m[0]) ?? $m[0],
+        $raw) ?? $raw;
+
+    // Every "<" that does not start a complete, known tag is plain text.
+    $raw = preg_replace('#<(?!/?(?:' . post_html_known_re() . ')(?=[\s/>])[^<>]*>)#i', '&lt;', $raw)
+        ?? str_replace('<', '&lt;', $raw);
+
+    // Keep the author's line breaks, and a lone space between two tags, out of
+    // libxml's reach (it drops some whitespace-only text). Tags themselves untouched.
+    $raw = preg_replace_callback('#(<[^<>]*>)|([^<]+)#', static function (array $m): string {
+        if (($m[1] ?? '') !== '') {
+            return $m[1];
+        }
+        $t = str_replace("\n", POST_NL, $m[2]);
+        return (trim($t, " \t") === '') ? POST_SP . substr($t, 1) : $t;
+    }, $raw) ?? $raw;
+
+    // libxml reads bytes, not UTF-8: give it pure ASCII, every other character as
+    // a numeric reference, so no encoding guess can garble a quote or an emoji.
+    return mb_encode_numericentity($raw, [0x80, 0x10FFFF, 0, 0x1FFFFF], 'UTF-8');
+}
+
+/** Parse prepared ASCII HTML; returns the <body> element, or null.
+ *  $tooDeep is set when tags were nested so deeply that libxml stopped reading. */
+function post_html_parse(string $ascii, ?bool &$tooDeep = null): ?DOMElement {
+    $doc  = new DOMDocument();
+    $prev = libxml_use_internal_errors(true);    // HTML5 tags like <figure> are "invalid" to libxml: no log noise
+    $ok   = $doc->loadHTML('<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+        . '</head><body>' . $ascii . '</body></html>', LIBXML_NONET);
+    $tooDeep = false;
+    foreach (libxml_get_errors() as $err) {
+        if (stripos($err->message, 'depth') !== false) {
+            $tooDeep = true;
+        }
+    }
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    $body = $ok ? $doc->getElementsByTagName('body')->item(0) : null;
+    return $body instanceof DOMElement ? $body : null;
+}
+
+/** HTML post body → safe HTML. $report gets 'no_alt' (image addresses without alt
+ *  text) and 'removed' (what the cleaner took out), for the admin form. */
+function post_html_render(string $raw, array $highlight = [], ?array &$report = null): string {
+    $report = ['no_alt' => [], 'removed' => [], 'too_deep' => false];
+    $body = post_html_parse(post_html_prepare($raw, $report), $report['too_deep']);
+    if ($body === null) {
+        return post_text_to_html(post_html_fallback_text($raw), $highlight);
+    }
+    return post_html_children($body, $highlight, $report, false);
+}
+
+/** Does this element sit on its own line on the page? */
+function post_html_is_block(DOMNode $n): bool {
+    if (!$n instanceof DOMElement) {
+        return false;
+    }
+    $tag = strtolower($n->nodeName);
+    if ($tag === 'br' || in_array($tag, POST_HTML_BLOCKS, true)) {
+        return true;
+    }
+    if ($tag === 'img') {                         // WordPress's aligned images are blocks or floats
+        return (bool) array_intersect(post_html_classes($n->getAttribute('class')), ['alignleft', 'aligncenter', 'alignright']);
+    }
+    if ($tag === 'a') {                           // …and so is a link around one
+        $only = null;
+        foreach ($n->childNodes as $c) {
+            if ($c instanceof DOMElement) {
+                if ($only !== null) {
+                    return false;
+                }
+                $only = $c;
+            } elseif ($c->nodeType === XML_TEXT_NODE && trim(strtr($c->nodeValue, [POST_NL => '', POST_SP => ''])) !== '') {
+                return false;
+            }
+        }
+        return $only !== null && post_html_is_block($only);
+    }
+    return false;
+}
+
+/** Is this a left- or right-aligned picture (an img or figure, or a link around one)? */
+function post_html_is_float(DOMNode $n): bool {
+    if (!$n instanceof DOMElement) {
+        return false;
+    }
+    $tag = strtolower($n->nodeName);
+    if ($tag === 'img' || $tag === 'figure') {
+        return (bool) array_intersect(post_html_classes($n->getAttribute('class')), ['alignleft', 'alignright']);
+    }
+    if ($tag === 'a') {
+        $only = null;
+        foreach ($n->childNodes as $c) {
+            if ($c instanceof DOMElement) {
+                if ($only !== null) {
+                    return false;
+                }
+                $only = $c;
+            }
+        }
+        return $only !== null && post_html_is_float($only);
+    }
+    return false;
+}
+
+/** Does this element contain a block (so a <p> around it would be split by the browser)? */
+function post_html_has_block(DOMElement $el): bool {
+    foreach ($el->getElementsByTagName('*') as $d) {
+        if (in_array(strtolower($d->nodeName), POST_HTML_BLOCKS, true)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Serialise an element's children. Text is rendered like a plain post; elements
+ *  go through post_html_element(). Also fixes the spacing around blocks:
+ *   - the line break typed right after a block (or <br>) is not drawn again, so a
+ *     snippet with a blank line above and below gets the same gap on both sides;
+ *   - inside a block, one line break just after the opening tag and one just
+ *     before the closing tag are dropped, and whitespace-only lines there go;
+ *   - whitespace between list items, and between an image and its caption, goes. */
+function post_html_children(DOMNode $parent, array $highlight, array &$report, bool $inLink): string {
+    $kids  = [];
+    foreach ($parent->childNodes as $c) {
+        $kids[] = $c;
+    }
+    $ptag  = strtolower($parent->nodeName);
+    $box   = in_array($ptag, POST_HTML_BLOCKS, true) || $ptag === 'a';
+    $list  = in_array($ptag, ['ul', 'ol', 'figure'], true);   // only items / image + caption: whitespace between them goes
+    $last  = count($kids) - 1;
+    $out   = '';
+    foreach ($kids as $i => $n) {
+        if ($n->nodeType === XML_TEXT_NODE) {
+            $t = strtr($n->nodeValue, [POST_NL => "\n", POST_SP => ' ']);
+            if ($i > 0 && post_html_is_block($kids[$i - 1])) {
+                // After a block: its line break, or the spaces before text on the same line.
+                // After a left/right picture with a blank line (or nothing) above it: all of
+                // it, so the text beside the picture starts level with its top.
+                $before = $i > 1 ? $kids[$i - 2] : null;
+                $clear  = post_html_is_float($kids[$i - 1]) && ($before === null || ($before->nodeType === XML_TEXT_NODE
+                    && preg_match('/\n[ \t]*\n[ \t]*$/', strtr($before->nodeValue, [POST_NL => "\n", POST_SP => ' ']))));
+                $t = preg_replace($clear ? '/^\s+/' : '/^(?:[ \t]*\n|[ \t]+)/', '', $t, 1) ?? $t;
+            }
+            if ($box) {
+                if ($i === 0) {
+                    $t = preg_replace('/^[ \t]*\n/', '', $t, 1) ?? $t;
+                }
+                if ($i === $last) {
+                    $t = preg_replace('/\n[ \t]*$/', '', $t, 1) ?? $t;
+                }
+                if (trim($t) === '' && ($i === 0 || $i === $last)) {
+                    continue;
+                }
+            }
+            if ($ptag === 'figcaption') {
+                $t = $i === 0 ? ltrim($t) : $t;
+                $t = $i === $last ? rtrim($t) : $t;
+            }
+            if ($t === '' || ($list && trim($t) === '')) {
+                continue;
+            }
+            $out .= post_text_to_html($t, $highlight);
+        } elseif ($n instanceof DOMElement) {
+            $out .= post_html_element($n, $highlight, $report, $inLink);
+        }
+        // comments, CDATA (the inside of <style>/<script>), processing instructions: never output
+    }
+    return $out;
+}
+
+/** One element → safe HTML (or its children only, or nothing). */
+function post_html_element(DOMElement $el, array $highlight, array &$report, bool $inLink): string {
+    $tag = strtolower($el->nodeName);
+    if (in_array($tag, POST_HTML_DROP_PAIRED, true) || in_array($tag, POST_HTML_DROP_SINGLE, true)) {
+        $report['removed'][] = 'the <' . $tag . '> tag';
+        return '';
+    }
+    // Written out as they stand, these would be re-nested by the browser in a way
+    // that can close the post's own wrapper early and pull the sidebar and the
+    // rest of the feed out of the page: an <li> not directly in a list, and a
+    // heading inside a heading. Their text is kept, the tag goes.
+    $parentTag = $el->parentNode instanceof DOMElement ? strtolower($el->parentNode->nodeName) : '';
+    $misplaced = ($tag === 'li' && $parentTag !== 'ul' && $parentTag !== 'ol')
+        || (in_array($tag, ['h2', 'h3', 'h4'], true) && post_html_in_heading($el));
+    if (!isset(POST_HTML_TAGS[$tag]) || ($tag === 'a' && $inLink) || $misplaced) {   // a link inside a link: keep its text
+        if ($tag !== 'a') {
+            $report['removed'][] = 'the <' . $tag . '> tag' . ($misplaced ? ' where it cannot go' : '') . ' (its text is kept)';
+        }
+        return post_html_children($el, $highlight, $report, $inLink);
+    }
+
+    $attrs = '';
+    if ($tag === 'a') {
+        $href = post_html_url($el->getAttribute('href'), false);
+        if ($href === null) {                     // no usable address: the words stay, the link goes
+            if (trim($el->getAttribute('href')) !== '') {
+                $report['removed'][] = 'a link whose address is not allowed (' . mb_strimwidth($el->getAttribute('href'), 0, 80, '…') . ')';
+            }
+            return post_html_children($el, $highlight, $report, $inLink);
+        }
+        $attrs .= ' href="' . e($href) . '"';
+        $rel = array_intersect(
+            preg_split('/\s+/', strtolower(trim($el->getAttribute('rel'))), -1, PREG_SPLIT_NO_EMPTY) ?: [],
+            ['noopener', 'nofollow', 'sponsored', 'ugc']   // never noreferrer: 123greetings.com must see the visit came from here
+        );
+        if (strtolower(trim($el->getAttribute('target'))) === '_blank') {
+            $attrs .= ' target="_blank"';
+            $rel[] = 'noopener';                  // the new tab must not be able to steer this one
+        }
+        if ($rel) {
+            $attrs .= ' rel="' . e(implode(' ', array_unique($rel))) . '"';
+        }
+    } elseif ($tag === 'img') {
+        $src = post_html_url($el->getAttribute('src'), true);
+        if ($src === null) {
+            $report['removed'][] = 'an image whose address does not start with https:// (' . mb_strimwidth($el->getAttribute('src'), 0, 80, '…') . ')';
+            return '';
+        }
+        $alt = trim(post_html_attr($el, 'alt'));
+        if ($alt === '') {
+            $report['no_alt'][] = $src;
+        }
+        $attrs .= ' src="' . e($src) . '" alt="' . e($alt) . '"';
+        foreach (['width', 'height'] as $dim) {
+            $v = trim($el->getAttribute($dim));
+            if (preg_match('/^\d{1,4}$/', $v)) {
+                $attrs .= ' ' . $dim . '="' . $v . '"';
+            }
+        }
+        $attrs .= ' loading="lazy" decoding="async"';
+    }
+
+    $classes = post_html_classes($el->getAttribute('class'));
+    if ($classes) {
+        $attrs .= ' class="' . e(implode(' ', $classes)) . '"';
+    }
+    $style = post_css_clean($el->getAttribute('style'));
+    if ($style !== '') {
+        $attrs .= ' style="' . e($style) . '"';
+    }
+    $title = trim(post_html_attr($el, 'title'));
+    if ($title !== '') {
+        $attrs .= ' title="' . e(mb_substr($title, 0, 300)) . '"';
+    }
+
+    if ($tag === 'img' || $tag === 'br' || $tag === 'hr') {
+        return '<' . $tag . $attrs . '>';
+    }
+    // A <p> holding a block would be split in two by the browser; write it as a <div>.
+    $out   = ($tag === 'p' && post_html_has_block($el)) ? 'div' : $tag;
+    $inner = post_html_children($el, $highlight, $report, $inLink || $tag === 'a');
+    if ($inner === '' && $tag === 'figcaption') {
+        return '';                                // nothing left to caption
+    }
+    return '<' . $out . $attrs . '>' . $inner . '</' . $out . '>';
+}
+
+/** Is this element inside an h2–h4? */
+function post_html_in_heading(DOMElement $el): bool {
+    for ($n = $el->parentNode; $n instanceof DOMElement; $n = $n->parentNode) {
+        if (in_array(strtolower($n->nodeName), ['h2', 'h3', 'h4'], true)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** An attribute's text, with the parser's private line-break characters undone. */
+function post_html_attr(DOMElement $el, string $name): string {
+    return strtr($el->getAttribute($name), [POST_NL => ' ', POST_SP => ' ']);
+}
+
+/** Keep only WordPress's alignment / caption classes. */
+function post_html_classes(string $class): array {
+    $keep = [];
+    foreach (preg_split('/\s+/', strtolower($class), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $c) {
+        if (in_array($c, POST_HTML_CLASSES, true)) {
+            $keep[$c] = $c;
+        }
+    }
+    return array_values($keep);
+}
+
+/** A link or image address, or null if it may not be used.
+ *  Links: https://, http://, mailto:, a path on this site (/…) or #anchor.
+ *  Images: https:// or a path on this site (the site's security rules block http:// images). */
+function post_html_url(string $url, bool $image): ?string {
+    $u = str_replace(["\t", "\n", "\r", POST_NL, POST_SP], '', $url);   // browsers ignore these inside URLs too
+    $u = trim($u, "\x00..\x20");
+    if ($u === '' || preg_match('/[\x00-\x1F\x7F]/', $u)) {
+        return null;
+    }
+    $u = str_replace(' ', '%20', $u);
+    if (preg_match('#^/(?![/\\\\])#', $u) || preg_match('#^https://[^/\\\\\s]#i', $u)) {
+        return $u;
+    }
+    if (!$image && (preg_match('#^http://[^/\\\\\s]#i', $u) || preg_match('#^mailto:[^\s]+$#i', $u) || preg_match('/^#[\w-]*$/', $u))) {
+        return $u;
+    }
+    return null;
+}
+
+/** Keep only harmless inline styles: listed properties with plain values (words,
+ *  numbers, units, #colours, rgb()). No url(), no expression(), no position,
+ *  no !important, no negative margins. Anything else is dropped. */
+function post_css_clean(string $css): string {
+    $css = strtr($css, [POST_NL => ' ', POST_SP => ' ']);
+    if ($css === '' || str_contains($css, '\\') || str_contains($css, '/*')) {
+        return '';
+    }
+    $keep = [];
+    foreach (explode(';', $css) as $decl) {
+        if (!str_contains($decl, ':')) {
+            continue;
+        }
+        [$prop, $value] = array_map('trim', explode(':', $decl, 2));
+        $prop = strtolower($prop);
+        if (!in_array($prop, POST_CSS_PROPS, true) || $value === '' || mb_strlen($value) > 100) {
+            continue;
+        }
+        if (!preg_match('/^(?:[a-z0-9#.%\s,-]|rgba?\(\s*[0-9.%,\s]+\))+$/i', $value)) {
+            continue;
+        }
+        if (str_starts_with($prop, 'margin') && preg_match('/(^|\s)-/', $value)) {
+            continue;
+        }
+        if ($prop === 'display' && !in_array(strtolower($value), ['block', 'inline', 'inline-block', 'none'], true)) {
+            continue;
+        }
+        if ($prop === 'float' && !in_array(strtolower($value), ['left', 'right', 'none'], true)) {
+            continue;
+        }
+        $keep[$prop] = $prop . ': ' . $value;
+    }
+    return implode('; ', $keep);
+}
+
+/** Text of an HTML post body without the HTML, for places that cannot show HTML.
+ *  Blocks and <br> become line breaks. Images (and, unless $withCaptions, their
+ *  captions) are left out; markers are left in. */
+function post_visible_text(string $raw, bool $withCaptions = false): string {
+    if (!post_has_html($raw)) {
+        return $raw;
+    }
+    if (!$withCaptions) {
+        $raw = preg_replace('#\[caption\b[^\]]*\].*?\[/caption\]#is', "\n", $raw) ?? $raw;
+    }
+    if (class_exists('DOMDocument')) {
+        $report = ['no_alt' => [], 'removed' => []];
+        $body = post_html_parse(post_html_prepare($raw, $report));
+        if ($body !== null) {
+            return post_html_text($body, $withCaptions);
+        }
+    }
+    return post_html_fallback_text($raw);
+}
+
+function post_html_text(DOMNode $node, bool $withCaptions): string {
+    $out = '';
+    foreach ($node->childNodes as $n) {
+        if ($n->nodeType === XML_TEXT_NODE) {
+            $out .= strtr($n->nodeValue, [POST_NL => "\n", POST_SP => ' ']);
+            continue;
+        }
+        if (!$n instanceof DOMElement) {
+            continue;
+        }
+        $tag = strtolower($n->nodeName);
+        if ($tag === 'img' || in_array($tag, POST_HTML_DROP_PAIRED, true) || in_array($tag, POST_HTML_DROP_SINGLE, true)
+            || (!$withCaptions && ($tag === 'figure' || $tag === 'figcaption'))) {
+            continue;
+        }
+        $block = $tag === 'br' || in_array($tag, POST_HTML_BLOCKS, true);
+        $out  .= ($block ? "\n" : '') . post_html_text($n, $withCaptions) . ($block ? "\n" : '');
+    }
+    return $out;
+}
+
+/** Plain text of a post for labels, share text and email subjects. */
+function post_plain_text(?string $text): string {
+    return strip_post_markup(post_visible_text((string) $text));
+}
+
+/** Without the DOM extension: drop the known tags by pattern, keep the words. */
+function post_html_fallback_text(string $raw): string {
+    $t = str_replace(["\r\n", "\r"], "\n", $raw);
+    $t = preg_replace('#\[caption\b[^\]]*\](.*?)\[/caption\]#is', '$1', $t) ?? $t;
+    $t = preg_replace('/<!--.*?-->/s', '', $t) ?? $t;
+    $t = preg_replace('#<(' . implode('|', POST_HTML_DROP_PAIRED) . ')(?=[\s/>])[^>]*>.*?</\1\s*>#is', '', $t) ?? $t;
+    $all = post_html_known_re() . '|' . implode('|', POST_HTML_DROP_SINGLE);
+    $t = preg_replace('#</?(?:' . $all . ')(?=[\s/>])[^<>]*>#i', '', $t) ?? $t;
+    $t = html_entity_decode($t, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    return preg_replace("/\n[ \t]*(?:\n[ \t]*){2,}/", "\n\n", $t) ?? $t;   // where images were: one blank line, not several
+}
+
+/** What the admin should hear about a post body before it is saved.
+ *  'errors' block the save (an image without alt text; HTML on a server that
+ *  cannot show it); 'notes' are shown after saving (what the cleaner removed,
+ *  tags that were opened but not closed). */
+function post_body_check(string $body): array {
+    $out = ['errors' => [], 'notes' => []];
+    if (!post_has_html($body)) {
+        return $out;
+    }
+    if (!class_exists('DOMDocument')) {
+        $out['errors'][] = 'This server cannot show HTML in posts (PHP’s DOM extension is not installed), so readers would only see the words. Remove the HTML, or ask the hosting company to enable PHP’s DOM extension.';
+        return $out;
+    }
+    $report = null;
+    post_html_render($body, [], $report);
+    if ($report['too_deep']) {
+        $out['errors'][] = 'The HTML has too many tags inside one another, and the end of the post would be lost. Remove some of the nested tags.';
+    }
+    foreach (array_unique($report['no_alt']) as $src) {
+        $out['errors'][] = 'An image has no alt text. Describe the picture in alt="…" (for example alt="White cat with a guitar"): ' . $src;
+    }
+    foreach (array_unique($report['removed']) as $what) {
+        $out['notes'][] = 'Removed ' . $what . '.';
+    }
+    foreach (['a', 'div', 'p', 'span', 'strong', 'b', 'em', 'i', 'u', 's', 'small', 'sup', 'sub', 'h2', 'h3', 'h4',
+              'ul', 'ol', 'li', 'blockquote', 'figure', 'figcaption'] as $t) {
+        $open  = preg_match_all('#<' . $t . '(?=[\s>])#i', $body);
+        $close = preg_match_all('#</' . $t . '\s*>#i', $body);
+        if ($open !== $close) {
+            $out['notes'][] = 'Check the HTML: <' . $t . '> is opened ' . $open . ' time' . ($open === 1 ? '' : 's')
+                . ' but closed ' . $close . ' time' . ($close === 1 ? '' : 's') . '.';
+        }
+    }
+    return $out;
+}
+
 /** A display label for a post whose title is optional.
  *  Titles are not required — a morning can be just a piece of writing — but list
  *  views (archive, admin history, moderation headers) still need something
@@ -596,8 +1200,8 @@ function post_label(?string $title, ?string $body = null, int|string|null $postN
         return $title;
     }
     // No title — use the opening of the post itself, collapsed onto one line
-    // (with any **bold** / _italic_ markers removed, since this is plain text).
-    $body = trim(strip_post_markup($body));
+    // (any HTML and **bold** / _italic_ markers removed, since this is plain text).
+    $body = trim(post_plain_text($body));
     if ($body !== '') {
         $oneLine = trim((string) preg_replace('/\s+/u', ' ', $body));
         if ($oneLine !== '') {
@@ -667,8 +1271,8 @@ function share_text(array $q): string {
 
     if ($title !== '') {
         $lines[] = $title;
-        // Plain text: drop **bold**/_italic_ markers and flatten newlines to spaces.
-        $body = trim((string) preg_replace('/\s+/u', ' ', strip_post_markup($q['body'] ?? '')));
+        // Plain text: drop any HTML and **bold**/_italic_ markers, flatten newlines to spaces.
+        $body = trim((string) preg_replace('/\s+/u', ' ', post_plain_text($q['body'] ?? '')));
         if ($body !== '') {
             if (mb_strlen($body) > 120) {
                 $cut = mb_substr($body, 0, 120);

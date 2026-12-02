@@ -63,6 +63,28 @@ if ($search !== '') {
         $stmt = $pdo->prepare($sql);
         $stmt->execute(array_merge($whereP, $scoreP));
         $questions = $stmt->fetchAll();
+
+        // A post with HTML in it also holds link addresses, image names and tag
+        // attributes, and LIKE matches those too ("center", "https", "birthday" in a
+        // card's address). Recount each post on the words a reader can see: posts
+        // left with none drop out, the rest are ranked again (most words matched,
+        // then newest). For a post without HTML the count is exactly what SQL found,
+        // so plain posts keep their order.
+        if ($words) {
+            $ranked = [];
+            foreach ($questions as $i => $row) {
+                $seen = (string) $row['title'] . "\n" . post_visible_text((string) $row['body'], true);
+                $hits = 0;
+                foreach ($words as $w) {
+                    $hits += stripos($seen, $w) !== false ? 1 : 0;
+                }
+                if ($hits > 0) {
+                    $ranked[] = [$hits, (string) $row['created_at'], $i, $row];
+                }
+            }
+            usort($ranked, static fn (array $a, array $b): int => [$b[0], $b[1], $a[2]] <=> [$a[0], $a[1], $b[2]]);
+            $questions = array_column($ranked, 3);
+        }
     } else {
         $questions = [];
     }
